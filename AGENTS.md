@@ -61,3 +61,49 @@ git push
 - 所有 `work_*` 实验目录、`.workbuddy/memory/` 历史日志均为存档，**不要删除**。
 - 已知不同步：第 5 题按行多核改动在 `第五题/work_v8/`；第 6 题 `ACC_CAP=8192` 在 `第六题/work_v3/`，
   本地 `submit/` 可能不是线上最新版，改动前先比对。
+
+## 5. 提分与回滚规则（强制，任何 AI 必须遵守）
+
+**核心原则：只保留最高分版本；不进反退一律回滚。** 平台按「每题取最新一次提交」计分，
+所以一次失败的提交会让该题分数下降甚至归零，必须及时用最高分版本重新提交覆盖。
+
+### 标准流程（逐题进行）
+
+1. **确认并备份当前最高分版本**：每题 `<算子>_submit/` 目录就是最高分快照。动它之前先完整复制一份备份
+   （如 `<算子>_submit_best/` 或 `work_vN/`），确保随时可以重交。
+2. **先离线、后在线**：任何优化先在新目录 `work_vN/` 里做；必须通过 `verify/` 对拍（0 失配）与
+   `g++ -fsyntax-only` 语法自检，才允许提交。禁止拿未经离线验证的代码直接占配额。
+3. **提交后判定**（以平台返回为准）：
+   - **Pass 且 score > 当前最高分** → 保留为新最高分：把 `work_vN/` 同步进 `<算子>_submit/` 与 `.zip`，
+     更新该题 `README.md`、根 `README.md` 成绩表（注明日期），并记录提交时间与分数。
+   - **Pass 但 score ≤ 当前最高分**（含噪声范围内不显著提高）→ 视为"不进"：先记录数据，
+     然后**立即重新提交最高分版本**回滚，确认分数恢复到 ≥ 原最高分。
+   - **WA / Compile Error / Runtime Error** → 视为"反退"：**立即重新提交最高分版本**回滚，
+     确认 Pass 且分数恢复；失败原因写入该题 `README.md` / 优化记录，`work_vN/` 保留为反例存档。
+   - 若因每日配额用尽或冷却（约 68s，429 需等待）无法立刻回滚：先标记「**待回滚**」，
+     配额恢复后**第一件事**就是重交最高分版本，回滚完成前不得继续提交新的实验版本。
+4. **禁止事项**：用未经验证的实验覆盖 `*_submit/`；在回滚未确认前继续下一轮提交；`git push --force` /
+   `reset --hard` 丢弃最高分版本；删除任何 `work_*`、`verify/`、`.workbuddy/memory/` 存档。
+5. **配额意识**：每日 50 次提交配额（UTC 16:00Z 重置 = 北京时间 00:00）。高成本实验先攒着，
+   配额恢复后按"单题单版本、逐个对比"提交，一次只动一题。
+6. **同步到仓库**：每轮最优版本与回滚结果都要写进对应 `README.md` 并 `git commit && git push`，
+   本地 `submit/` 与线上最高分版本保持一致（当前已知不同步项见 §4 最后一条，先补齐再谈提分）。
+
+### 当前最高分基线（2026-12-23 记录，回滚目标）
+
+| 题 | 算子 | 最高分 | 状态 | 最高分版本位置 |
+| :-: | :--- | :---: | :--: | :--- |
+| 1 | ConcatD | 49.01 | Pass | `第一题/ConcatD_submit/`（id `6b27f90285ad43bbe0dd2d49`） |
+| 2 | ConfusionTransposeD | 38.45 | Pass | 队友提交，本工作区无源码，**不要动** |
+| 3 | CTCLossV2 | 26.68 | Pass | 队友提交，本工作区无源码，**不要动** |
+| 4 | LayerNormV3 | 0（WA） | 未通过 | 已 0 分无下降空间；最佳精度快照 `第四题/LayerNormV3_submit_E/` |
+| 5 | MultilabelMarginLoss | 24.09 | Pass | `第五题/MultilabelMarginLoss_submit/`（含多核改动版见 `work_v8/`） |
+| 6 | PadV3Grad | 21.64 | Pass | `第六题/PadV3Grad_submit/`（`ACC_CAP=8192` 版见 `work_v3/`） |
+| 7 | PReluGradUpdate | 54.60 | Pass | 队友提交，本工作区无源码，**不要动** |
+| 8 | QuantUpdateScatter | 38.63 | Pass | `第八题/QuantUpdateScatter_submit/` |
+| 9 | StridedSliceGrad | 34.25 | Pass | `第九题/StridedSliceGrad_submit/` |
+| 10 | SyncBatchNormGatherStats | 40.48 | Pass | `第十题/SyncBatchNormGatherStats_submit/` |
+
+- 团队加权总分 744.41，排名 475/1002（2026-12-23，非最终榜单）。
+- 提分优先级建议：先把 §4 的本地 `submit/` 与线上最高分同步；随后优先 `p4`（0 分 → 任何 Pass 都是净增），
+  再考虑单核小 shape 题（p9/p6/p5）用更少指令/屏障逼近耗时下限，或第 10 题 `work_v3` 这类已离线就绪的优化。

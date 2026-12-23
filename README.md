@@ -79,6 +79,18 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
 - **提交即消耗配额**：每日 50 次提交，迭代采用「先离线验证，再提交，变慢即回滚」策略；本地保留全部实验副本作为存档。
 - **Ascend C 语法坑**：kernel 侧 `ListTensorDesc::GetDataPtr` 非 `const`；aicore 禁止 `float` 与 `unsigned int` 直接 `static_cast`。
 
+## 提分与回滚纪律
+
+本仓库的迭代遵循「**只保留最高分版本，不进反退就回滚**」：平台按每题最新一次提交计分，因此
+
+- 任何优化先在 `work_vN/` 离线验证（`verify/` 对拍 + 语法自检）后再提交；
+- 结果 **Pass 且分数高于最高分** → 同步进 `<算子>_submit/`、更新 zip 与本 README 成绩表；
+- 结果 **Pass 但未提分，或 WA / 编译错误 / 运行错误** → 立即重新提交最高分版本回滚，确保分数恢复；
+- 配额或冷却期无法立刻回滚时先记为「待回滚」，配额恢复后第一件事回滚，期间不再提交新版本；
+- 所有 `work_*` 实验与失败版本保留为存档，不覆盖 `submit/`，不使用 force push / reset 丢弃历史。
+
+当前各题最高分基线见上方「成绩快照」表；更完整的 AI 协作约定见 [`AGENTS.md`](AGENTS.md)。
+
 ## 版权与参考
 
 各题 `ref/`、`参考资料_*` 下的内容来自 CANN / TensorFlow 等开源项目的官方实现或公开文档，版权归原项目所有，仅作学习参考；其余为本团队参赛代码。
