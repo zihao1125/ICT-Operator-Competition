@@ -103,9 +103,9 @@ git push
 | 7 | PReluGradUpdate | 54.60 | Pass | 队友提交，本工作区无源码，**不要动** |
 | 8 | QuantUpdateScatter | 38.62 | Pass | `第八题/QuantUpdateScatter_submit/` |
 | 9 | StridedSliceGrad | 34.21 | Pass | `第九题/StridedSliceGrad_submit/` |
-| 10 | SyncBatchNormGatherStats | 40.41 | Pass | `第十题/SyncBatchNormGatherStats_submit/` |
+| 10 | SyncBatchNormGatherStats | 41.64 | Pass | `第十题/SyncBatchNormGatherStats_submit/`（= `work_v4/`，id `6b2bfc8ecab5116c9f17c0e4`；旧版备份 `_submit_bak_3972/`） |
 
-- 团队加权总分 823.23，排名 426/1009（2026-12-24 00:50 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
-- **配额状态**：2026-12-24 周期已用 9/50（重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
+- 团队加权总分 827.07，排名 426/1009（2026-12-24 00:58 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
+- **配额状态**：2026-12-24 周期已用 10/50（重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
 - 提分方向：六道自有题（p1/p5/p6/p8/p9/p10）的可见用时距榜首约 3.4μs 的启动下限仍有 1~2 倍差距，主要靠减少串行 GM 往返（并行预取/突发读）、减少 `PipeBarrier<PIPE_ALL>`、缩小标量循环来提速；用户目标为冲前 60（约需 1400+ 分）。
 - 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。

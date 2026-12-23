@@ -71,6 +71,11 @@ enum class QuePosition { VECIN, VECOUT, VECCALC };
 enum class KernelMode { AIV_MODE, AIC_MODE };
 inline void SetKernelMode(KernelMode) {}
 
+template <TPosition pos> class TBuf {
+public:
+    template <typename T> __aicore__ inline LocalTensor<T> Get() const { return LocalTensor<T>(); }
+};
+
 template <TPosition srcPos, TPosition dstPos, int32_t bufNum = 2> class TQueBind {
 public:
     template <typename T> __aicore__ inline LocalTensor<T> AllocTensor() { return LocalTensor<T>(); }
@@ -92,7 +97,20 @@ public:
     template <TPosition a, TPosition b, int32_t c>
     __aicore__ inline void InitBuffer(TQueBind<a, b, c>& q, int32_t num, uint32_t size)
     { (void)q; (void)num; (void)size; }
+    template <TPosition pos>
+    __aicore__ inline void InitBuffer(TBuf<pos>& buf, uint32_t size) { (void)buf; (void)size; }
 };
+
+enum HardEvent {
+    MTE2_MTE3 = 0, MTE3_MTE2 = 1, MTE2_V = 2, V_MTE2 = 3,
+    MTE3_V = 4, V_MTE3 = 5, MTE2_S = 6, S_MTE2 = 7, MTE3_S = 8, S_MTE3 = 9,
+    V_S = 10, S_V = 11
+};
+enum TEventID { EVENT_ID0 = 0, EVENT_ID1 = 1, EVENT_ID2 = 2, EVENT_ID3 = 3 };
+template <HardEvent evt> __aicore__ inline void SetFlag(TEventID) {}
+template <HardEvent evt> __aicore__ inline void WaitFlag(TEventID) {}
+enum pipe_t { PIPE_ALL = 0, PIPE_V = 1, PIPE_MTE2 = 2, PIPE_MTE3 = 3, PIPE_S = 4 };
+template <pipe_t p> __aicore__ inline void PipeBarrier() {}
 } // namespace AscendC
 
 #ifndef KERNEL_TASK_TYPE_DEFAULT

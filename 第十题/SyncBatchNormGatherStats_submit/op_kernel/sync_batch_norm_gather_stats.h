@@ -1,6 +1,6 @@
 /*!
  * \file sync_batch_norm_gather_stats.h
- * \brief SyncBatchNormGatherStats 算子 kernel 类实现
+ * \brief SyncBatchNormGatherStats 算子 kernel 类实现（v4：DMA 提前 + 输出提前写 + 分批 Cast）
  *
  * 与 samples/reference.py（910B 内置 TBE 核行为）逐位对齐：
  *   1. 浮点输入量化到 fp16 网格：T=half 本身即 fp16；T=float 做 fp32->fp16(RNE)->fp32；
@@ -20,6 +20,14 @@
  *     alpha 中的 1/(n-1) 通过 42bit 整数定点除法取高精度；beta = 1 - m 用 TwoSum 精确拆分。
  *   - 每通道把 alpha*varRes + beta*vr 用 Dekker 双浮点（TwoProd/TwoSum）算到 ~2^-46 精度，
  *     再一次性舍入回 float32，与参考实现 float64 计算 + 单次舍入语义一致。
+ *
+ * v4 相对 submit 只调整调度，不改任何逐元素运算顺序/舍入：
+ *   - 4 路输入 DMA 在标量读取 sample_count / 计算系数之前就发出，与标量阶段重叠；
+ *   - 输入/输出量化 Cast 用 4 个独立 half 临时缓冲成组发射，减少 PipeBarrier 层数；
+ *   - batch_mean / batch_invstd / new_mean 在 invstd、newMean 算好后立刻 Cast 并
+ *     发出 DataCopyPad，与随后耗时的 newVar Dekker 计算链重叠（V 与 MTE3 并行）；
+ *   - newVar 链使用独立 scratch（tA/tB/root/meanSq/varEps），不与已写出的输出缓冲冲突；
+ *   - 每 tile 末尾仍以 PipeBarrier<PIPE_ALL> 收尾，保证下一 tile 复用 UB 前写回完成。
  */
 
 #ifndef SYNCBATCHNORMGATHERSTATS_H
@@ -112,22 +120,13 @@ public:
 
 private:
     __aicore__ inline void CopyInRaw(const GlobalTensor<T>& gm, int64_t offsetElem, int64_t len, int32_t rawSlot);
-    __aicore__ inline void QuantizeToF32(const LocalTensor<T>& raw, const LocalTensor<float>& dst, int32_t n);
-    __aicore__ inline float NewVarDD(float vres, float vr) const;
-    __aicore__ inline void CalcTwoProdVecGrid(const LocalTensor<float>& p, const LocalTensor<float>& e,
-                                              const LocalTensor<float>& x, float aFull, float aHi, float aLo,
-                                              const LocalTensor<float>& tA, const LocalTensor<float>& tB, int32_t n);
-    __aicore__ inline void CalcTwoProdVec(const LocalTensor<float>& p, const LocalTensor<float>& e,
-                                          const LocalTensor<float>& x, float aFull, float aHi, float aLo,
-                                          const LocalTensor<float>& hi, const LocalTensor<float>& lo,
-                                          const LocalTensor<float>& tA, const LocalTensor<float>& tB, int32_t n);
+    __aicore__ inline void ComputeCoefficients(int64_t cnt64);
 
     TPipe pipe_;
     TBuf<TPosition::VECCALC> cntBuf_;
     TBuf<TPosition::VECCALC> rawBuf_[4];    // 0:sum 1:sq 2:mean 3:var (T)
-    TBuf<TPosition::VECCALC> outRawBuf_[2]; // batch_mean / batch_invstd (T)
-    TBuf<TPosition::VECCALC> halfTmp_;
-    TBuf<TPosition::VECCALC> f32Buf_[18];
+    TBuf<TPosition::VECCALC> halfBuf_[4];   // 独立 half 临时缓冲（输入/输出量化成组 Cast）
+    TBuf<TPosition::VECCALC> f32Buf_[21];   // 0..17 原有工作区 + 18 nOne + 19 tA + 20 tB
 
     GlobalTensor<T> sumGm_;
     GlobalTensor<T> sqGm_;
@@ -204,12 +203,9 @@ __aicore__ inline void SyncBatchNormGatherStats<T>::Init(GM_ADDR total_sum, GM_A
     pipe_.InitBuffer(cntBuf_, cntRawBytes);
     for (int32_t i = 0; i < 4; ++i) {
         pipe_.InitBuffer(rawBuf_[i], rawLen);
+        pipe_.InitBuffer(halfBuf_[i], halfLen);
     }
-    for (int32_t i = 0; i < 2; ++i) {
-        pipe_.InitBuffer(outRawBuf_[i], rawLen);
-    }
-    pipe_.InitBuffer(halfTmp_, halfLen);
-    for (int32_t i = 0; i < 18; ++i) {
+    for (int32_t i = 0; i < 21; ++i) {
         pipe_.InitBuffer(f32Buf_[i], f32Len);
     }
 }
@@ -225,136 +221,11 @@ __aicore__ inline void SyncBatchNormGatherStats<T>::CopyInRaw(const GlobalTensor
     DataCopyPad(local, gm[offsetElem], params, padParams);
 }
 
+/* 标量系数（参考实现语义）。只依赖 sample_count 与 tiling 属性，与缓冲区无关。 */
 template <typename T>
-__aicore__ inline void SyncBatchNormGatherStats<T>::QuantizeToF32(const LocalTensor<T>& raw,
-                                                                  const LocalTensor<float>& dst, int32_t n)
-{
-    if constexpr (std::is_same<T, half>::value) {
-        Cast(dst, raw, RoundMode::CAST_NONE, n);
-    } else {
-        LocalTensor<half> tmp = halfTmp_.Get<half>();
-        Cast(tmp, raw, RoundMode::CAST_RINT, n);
-        PipeBarrier<PIPE_V>();
-        Cast(dst, tmp, RoundMode::CAST_NONE, n);
-    }
-    PipeBarrier<PIPE_V>();
-}
-
-template <typename T>
-__aicore__ inline float SyncBatchNormGatherStats<T>::NewVarDD(float vres, float vr) const
-{
-    float p1 = 0.0f;
-    float e1 = 0.0f;
-    float p2 = 0.0f;
-    float e2 = 0.0f;
-    TwoProdF(alphaHi_, vres, p1, e1);
-    if (alphaLo_ != 0.0f) {
-        const float t = alphaLo_ * vres;
-        e1 = e1 + t;
-    }
-    TwoProdF(betaHi_, vr, p2, e2);
-    if (betaLo_ != 0.0f) {
-        const float t = betaLo_ * vr;
-        e2 = e2 + t;
-    }
-    float s = 0.0f;
-    float err = 0.0f;
-    TwoSumF(p1, p2, s, err);
-    float ee = err + e1;
-    ee = ee + e2;
-    return s + ee;
-}
-
-template <typename T>
-__aicore__ inline void SyncBatchNormGatherStats<T>::CalcTwoProdVecGrid(
-    const LocalTensor<float>& p, const LocalTensor<float>& e, const LocalTensor<float>& x,
-    float aFull, float aHi, float aLo,
-    const LocalTensor<float>& tA, const LocalTensor<float>& tB, int32_t n)
-{
-    // x 已量化到 fp16 网格（<=11bit 有效位），SplitF(x) 恒为 (x, 0)，可省去拆分操作
-    Muls(p, x, aFull, n);
-    Muls(tA, x, aHi, n);
-    PipeBarrier<PIPE_V>();
-    Sub(tA, tA, p, n);
-    Muls(tB, x, aLo, n);
-    PipeBarrier<PIPE_V>();
-    Add(e, tA, tB, n);
-    PipeBarrier<PIPE_V>();
-}
-
-template <typename T>
-__aicore__ inline void SyncBatchNormGatherStats<T>::CalcTwoProdVec(
-    const LocalTensor<float>& p, const LocalTensor<float>& e, const LocalTensor<float>& x,
-    float aFull, float aHi, float aLo,
-    const LocalTensor<float>& hi, const LocalTensor<float>& lo,
-    const LocalTensor<float>& tA, const LocalTensor<float>& tB, int32_t n)
-{
-    // SplitF(x) -> hi, lo
-    Muls(tA, x, 4097.0f, n);
-    PipeBarrier<PIPE_V>();
-    Sub(tB, tA, x, n);
-    PipeBarrier<PIPE_V>();
-    Sub(hi, tA, tB, n);
-    PipeBarrier<PIPE_V>();
-    Sub(lo, x, hi, n);
-    PipeBarrier<PIPE_V>();
-    // p = a * x
-    Muls(p, x, aFull, n);
-    PipeBarrier<PIPE_V>();
-    // t = ah*xh - p
-    Muls(tA, hi, aHi, n);
-    PipeBarrier<PIPE_V>();
-    Sub(tA, tA, p, n);
-    PipeBarrier<PIPE_V>();
-    // t += ah*xl
-    Muls(tB, lo, aHi, n);
-    PipeBarrier<PIPE_V>();
-    Add(tA, tA, tB, n);
-    PipeBarrier<PIPE_V>();
-    // t += al*xh
-    Muls(tB, hi, aLo, n);
-    PipeBarrier<PIPE_V>();
-    Add(tA, tA, tB, n);
-    PipeBarrier<PIPE_V>();
-    // e = t + al*xl
-    Muls(tB, lo, aLo, n);
-    PipeBarrier<PIPE_V>();
-    Add(e, tA, tB, n);
-    PipeBarrier<PIPE_V>();
-}
-
-template <typename T>
-__aicore__ inline void SyncBatchNormGatherStats<T>::Process()
+__aicore__ inline void SyncBatchNormGatherStats<T>::ComputeCoefficients(int64_t cnt64)
 {
     const SyncBatchNormGatherStatsTilingData* tl = tiling_;
-    if (tl == nullptr) {
-        return;
-    }
-    const int64_t cNum = tl->cNum;
-    const int64_t rows = (tl->rows > 0) ? tl->rows : 1;
-    const int64_t cntNum = tl->cntNum;
-    const int64_t tile = (tl->tileLen > 0) ? tl->tileLen : 1;
-    const bool cntIsInt64 = (tl->countIsInt64 != 0);
-    if (cNum <= 0) {
-        return;
-    }
-
-    // ---------- 1. sample_count 求和得到样本总数 count（int64） ----------
-    int64_t cnt64 = 0;
-    if (cntNum > 0) {
-        if (cntIsInt64) {
-            for (int64_t i = 0; i < cntNum; ++i) {
-                cnt64 += cntGm64_.GetValue(static_cast<uint32_t>(i));
-            }
-        } else {
-            for (int64_t i = 0; i < cntNum; ++i) {
-                cnt64 += static_cast<int64_t>(cntGm_.GetValue(static_cast<uint32_t>(i)));
-            }
-        }
-    }
-    PipeBarrier<PIPE_ALL>();
-
-    // ---------- 2. 标量系数（参考实现语义） ----------
     n32_ = static_cast<float>(cnt64);
     const float m = tl->momentum;
     eps32_ = tl->eps;
@@ -396,8 +267,24 @@ __aicore__ inline void SyncBatchNormGatherStats<T>::Process()
         alphaLo_ = 0.0f;
         TwoSumF(1.0f, -m, betaHi_, betaLo_);
     }
+}
 
-    // ---------- 3. 按通道分块处理（多核按通道区间划分） ----------
+template <typename T>
+__aicore__ inline void SyncBatchNormGatherStats<T>::Process()
+{
+    const SyncBatchNormGatherStatsTilingData* tl = tiling_;
+    if (tl == nullptr) {
+        return;
+    }
+    const int64_t cNum = tl->cNum;
+    const int64_t rows = (tl->rows > 0) ? tl->rows : 1;
+    const int64_t cntNum = tl->cntNum;
+    const int64_t tile = (tl->tileLen > 0) ? tl->tileLen : 1;
+    const bool cntIsInt64 = (tl->countIsInt64 != 0);
+    if (cNum <= 0) {
+        return;
+    }
+
     const uint32_t bIdx = GetBlockIdx();
     const uint32_t bNum = GetBlockNum();
     int64_t perCore = (cNum + static_cast<int64_t>(bNum) - 1) / static_cast<int64_t>(bNum);
@@ -406,15 +293,37 @@ __aicore__ inline void SyncBatchNormGatherStats<T>::Process()
     if (endC > cNum) {
         endC = cNum;
     }
+
+    bool coeffReady = false;
     for (int64_t start = beginC; start < endC; start += tile) {
         const int64_t len64 = ((endC - start) < tile) ? (endC - start) : tile;
         const int32_t n = static_cast<int32_t>(len64);
 
-        // ---- CopyIn：4 路输入 ----
+        // ---- CopyIn：4 路输入先发出，和随后的标量 count 读取/系数计算重叠 ----
         CopyInRaw(sumGm_, start, len64, 0);
         CopyInRaw(sqGm_, start, len64, 1);
         CopyInRaw(meanGm_, start, len64, 2);
         CopyInRaw(varGm_, start, len64, 3);
+
+        // ---- 首 tile：标量读取 sample_count 求和并算系数（与 MTE2 搬运并行） ----
+        if (!coeffReady) {
+            int64_t cnt64 = 0;
+            if (cntNum > 0) {
+                if (cntIsInt64) {
+                    for (int64_t i = 0; i < cntNum; ++i) {
+                        cnt64 += cntGm64_.GetValue(static_cast<uint32_t>(i));
+                    }
+                } else {
+                    for (int64_t i = 0; i < cntNum; ++i) {
+                        cnt64 += static_cast<int64_t>(cntGm_.GetValue(static_cast<uint32_t>(i)));
+                    }
+                }
+            }
+            ComputeCoefficients(cnt64);
+            coeffReady = true;
+        }
+
+        // 等 4 路输入搬运完成（同时覆盖之前的标量阶段）
         PipeBarrier<PIPE_ALL>();
 
         LocalTensor<T> rawSum = rawBuf_[0].Get<T>();
@@ -426,30 +335,6 @@ __aicore__ inline void SyncBatchNormGatherStats<T>::Process()
         LocalTensor<float> Q = f32Buf_[1].Get<float>();
         LocalTensor<float> M = f32Buf_[2].Get<float>();
         LocalTensor<float> V = f32Buf_[3].Get<float>();
-
-        QuantizeToF32(rawSum, S, n);
-        QuantizeToF32(rawSq, Q, n);
-        QuantizeToF32(rawMn, M, n);
-        QuantizeToF32(rawVr, V, n);
-
-        // rows > 1（[N, C] 输入）：按行累加 fp32（常规样例 rows == 1）
-        if (rows > 1) {
-            LocalTensor<float> tmpS = f32Buf_[6].Get<float>();
-            LocalTensor<float> tmpQ = f32Buf_[7].Get<float>();
-            for (int64_t r = 1; r < rows; ++r) {
-                const int64_t off = r * cNum + start;
-                CopyInRaw(sumGm_, off, len64, 0);
-                CopyInRaw(sqGm_, off, len64, 1);
-                PipeBarrier<PIPE_ALL>();
-                QuantizeToF32(rawSum, tmpS, n);
-                QuantizeToF32(rawSq, tmpQ, n);
-                Add(S, S, tmpS, n);
-                Add(Q, Q, tmpQ, n);
-                PipeBarrier<PIPE_V>();
-            }
-        }
-
-        // ---- 中间量计算（fp32 顺序与参考一致） ----
         LocalTensor<float> nVec = f32Buf_[4].Get<float>();
         LocalTensor<float> meanAll = f32Buf_[5].Get<float>();
         LocalTensor<float> sqAll = f32Buf_[6].Get<float>();
@@ -464,31 +349,109 @@ __aicore__ inline void SyncBatchNormGatherStats<T>::Process()
         LocalTensor<float> qInv = f32Buf_[15].Get<float>();
         LocalTensor<float> qNMean = f32Buf_[16].Get<float>();
         LocalTensor<float> qNVar = f32Buf_[17].Get<float>();
+        LocalTensor<float> nOne = f32Buf_[18].Get<float>();
+        LocalTensor<float> tA = f32Buf_[19].Get<float>();
+        LocalTensor<float> tB = f32Buf_[20].Get<float>();
+        LocalTensor<half> h0 = halfBuf_[0].Get<half>();
+        LocalTensor<half> h1 = halfBuf_[1].Get<half>();
+        LocalTensor<half> h2 = halfBuf_[2].Get<half>();
+        LocalTensor<half> h3 = halfBuf_[3].Get<half>();
 
+        // ---- 输入量化到 fp16 网格 + 转 fp32（成组 Cast，仅一次屏障） ----
+        if constexpr (std::is_same<T, half>::value) {
+            Cast(S, rawSum, RoundMode::CAST_NONE, n);
+            Cast(Q, rawSq, RoundMode::CAST_NONE, n);
+            Cast(M, rawMn, RoundMode::CAST_NONE, n);
+            Cast(V, rawVr, RoundMode::CAST_NONE, n);
+            PipeBarrier<PIPE_V>();
+        } else {
+            Cast(h0, rawSum, RoundMode::CAST_RINT, n);
+            Cast(h1, rawSq, RoundMode::CAST_RINT, n);
+            Cast(h2, rawMn, RoundMode::CAST_RINT, n);
+            Cast(h3, rawVr, RoundMode::CAST_RINT, n);
+            PipeBarrier<PIPE_V>();
+            Cast(S, h0, RoundMode::CAST_NONE, n);
+            Cast(Q, h1, RoundMode::CAST_NONE, n);
+            Cast(M, h2, RoundMode::CAST_NONE, n);
+            Cast(V, h3, RoundMode::CAST_NONE, n);
+            PipeBarrier<PIPE_V>();
+        }
+
+        // rows > 1（[N, C] 输入）：按行累加 fp32（常规样例 rows == 1）
+        if (rows > 1) {
+            LocalTensor<float> tmpS = f32Buf_[18].Get<float>();
+            LocalTensor<float> tmpQ = f32Buf_[19].Get<float>();
+            for (int64_t r = 1; r < rows; ++r) {
+                const int64_t off = r * cNum + start;
+                CopyInRaw(sumGm_, off, len64, 0);
+                CopyInRaw(sqGm_, off, len64, 1);
+                PipeBarrier<PIPE_ALL>();
+                if constexpr (std::is_same<T, half>::value) {
+                    Cast(tmpS, rawSum, RoundMode::CAST_NONE, n);
+                    Cast(tmpQ, rawSq, RoundMode::CAST_NONE, n);
+                } else {
+                    Cast(h0, rawSum, RoundMode::CAST_RINT, n);
+                    Cast(h1, rawSq, RoundMode::CAST_RINT, n);
+                    PipeBarrier<PIPE_V>();
+                    Cast(tmpS, h0, RoundMode::CAST_NONE, n);
+                    Cast(tmpQ, h1, RoundMode::CAST_NONE, n);
+                }
+                PipeBarrier<PIPE_V>();
+                Add(S, S, tmpS, n);
+                Add(Q, Q, tmpQ, n);
+                PipeBarrier<PIPE_V>();
+            }
+        }
+
+        // ---- 中间量计算（fp32 顺序与参考一致） ----
         Duplicate(nVec, n32_, n);
+        Duplicate(nOne, 1.0f, n);
         PipeBarrier<PIPE_V>();
         Div(meanAll, S, nVec, n);
         Div(sqAll, Q, nVec, n);
+        Muls(newMean, M, c1_, n);      // c1 * mean_q（与 Div 无依赖，成组发射）
         PipeBarrier<PIPE_V>();
         Mul(meanSq, meanAll, meanAll, n);
+        Axpy(newMean, meanAll, c2_, n); // + c2 * meanAll
         PipeBarrier<PIPE_V>();
         Sub(varRes, sqAll, meanSq, n);
-        PipeBarrier<PIPE_V>();
         Adds(varEps, varRes, eps32_, n);
         PipeBarrier<PIPE_V>();
         Sqrt(root, varEps, n);
         PipeBarrier<PIPE_V>();
-        Duplicate(nVec, 1.0f, n);
-        PipeBarrier<PIPE_V>();
-        Div(invstd, nVec, root, n);
+        Div(invstd, nOne, root, n);
         PipeBarrier<PIPE_V>();
 
-        Muls(newMean, M, c1_, n);      // c1 * mean_q
-        PipeBarrier<PIPE_V>();
-        Axpy(newMean, meanAll, c2_, n); // + c2 * meanAll
-        PipeBarrier<PIPE_V>();
+        // ---- 先完成与 newVar 无关的 3 个输出：Cast 并立即发出写回，与 newVar 链重叠 ----
+        const uint32_t outBytesT = static_cast<uint32_t>(len64 * static_cast<int64_t>(sizeof(T)));
+        const uint32_t outBytesF = static_cast<uint32_t>(len64 * 4);
+        DataCopyExtParams cpT{1U, outBytesT, 0U, 0U, 0U};
+        DataCopyExtParams cpF{1U, outBytesF, 0U, 0U, 0U};
 
-        // ---- new_var：向量化 Dekker double-double（与标量 NewVarDD 运算顺序一致） ----
+        Cast(h0, meanAll, RoundMode::CAST_RINT, n);
+        Cast(h1, invstd, RoundMode::CAST_RINT, n);
+        Cast(h2, newMean, RoundMode::CAST_RINT, n);
+        PipeBarrier<PIPE_V>();
+        if constexpr (std::is_same<T, half>::value) {
+            Cast(qNMean, h2, RoundMode::CAST_NONE, n);
+            SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
+            WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
+            DataCopyPad(batchMeanGm_[start], h0, cpT);
+            DataCopyPad(batchInvstdGm_[start], h1, cpT);
+            DataCopyPad(newMeanGm_[start], qNMean, cpF);
+        } else {
+            Cast(qMean, h0, RoundMode::CAST_NONE, n);
+            Cast(qInv, h1, RoundMode::CAST_NONE, n);
+            Cast(qNMean, h2, RoundMode::CAST_NONE, n);
+            SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
+            WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
+            DataCopyPad(batchMeanGm_[start], qMean, cpT);
+            DataCopyPad(batchInvstdGm_[start], qInv, cpT);
+            DataCopyPad(newMeanGm_[start], qNMean, cpF);
+        }
+
+        // ---- newVar：向量化 Dekker double-double（与标量 NewVarDD 运算顺序一致） ----
+        // 输出缓冲 qMean/qInv/qNMean 已被 MTE3 取走，这里只用 S/Q/M/V/.../tA/tB 等 scratch。
         if (cntIsOne_) {
             Muls(S, V, betaHi_, n);
             Muls(Q, V, betaLo_, n);
@@ -506,85 +469,85 @@ __aicore__ inline void SyncBatchNormGatherStats<T>::Process()
             float bL = 0.0f;
             SplitF(alphaHi_, aH, aL);
             SplitF(betaHi_, bH, bL);
-            // p1=S(buf0), e1=Q(buf1), p2=M(buf2), e2=sqAll(buf6)
-            // hi=meanSq(buf7), lo=varEps(buf9), tA=root(buf10), tB=qMean(buf14)
-            CalcTwoProdVec(S, Q, varRes, alphaHi_, aH, aL, meanSq, varEps, root, qMean, n);
+            // ---- TwoProd(alpha, varRes): p1=S, e1=Q；hi=meanSq, lo=varEps, scratch=tA/tB ----
+            Muls(tA, varRes, 4097.0f, n);
+            PipeBarrier<PIPE_V>();
+            Sub(tB, tA, varRes, n);
+            PipeBarrier<PIPE_V>();
+            Sub(meanSq, tA, tB, n);        // hi
+            PipeBarrier<PIPE_V>();
+            Sub(varEps, varRes, meanSq, n); // lo
+            PipeBarrier<PIPE_V>();
+            Muls(S, varRes, alphaHi_, n);  // p = alphaHi * x
+            PipeBarrier<PIPE_V>();
+            Muls(tA, meanSq, aH, n);
+            PipeBarrier<PIPE_V>();
+            Sub(tA, tA, S, n);
+            PipeBarrier<PIPE_V>();
+            Muls(tB, varEps, aH, n);
+            PipeBarrier<PIPE_V>();
+            Add(tA, tA, tB, n);
+            PipeBarrier<PIPE_V>();
+            Muls(tB, meanSq, aL, n);
+            PipeBarrier<PIPE_V>();
+            Add(tA, tA, tB, n);
+            PipeBarrier<PIPE_V>();
+            Muls(tB, varEps, aL, n);
+            PipeBarrier<PIPE_V>();
+            Add(Q, tA, tB, n);             // e1
+            PipeBarrier<PIPE_V>();
             if (alphaLo_ != 0.0f) {
                 Muls(root, varRes, alphaLo_, n);
                 PipeBarrier<PIPE_V>();
                 Add(Q, Q, root, n);
                 PipeBarrier<PIPE_V>();
             }
-            CalcTwoProdVecGrid(M, sqAll, V, betaHi_, bH, bL, root, qMean, n);
+            // ---- TwoProd(beta, V): V 为 fp16 网格，无需拆分；p2=M, e2=sqAll ----
+            Muls(M, V, betaHi_, n);
+            Muls(tA, V, bH, n);
+            PipeBarrier<PIPE_V>();
+            Sub(tA, tA, M, n);
+            Muls(tB, V, bL, n);
+            PipeBarrier<PIPE_V>();
+            Add(sqAll, tA, tB, n);
+            PipeBarrier<PIPE_V>();
             if (betaLo_ != 0.0f) {
                 Muls(root, V, betaLo_, n);
                 PipeBarrier<PIPE_V>();
                 Add(sqAll, sqAll, root, n);
                 PipeBarrier<PIPE_V>();
             }
-            // TwoSum(p1, p2): s=qNMean, bb=qInv, t1=qNVar, d1=meanSq, d2=varEps
-            Add(qNMean, S, M, n);
+            // ---- TwoSum(p1, p2): s=root, bb=meanSq, t1=varEps, d1=tA, d2=tB ----
+            Add(root, S, M, n);
             PipeBarrier<PIPE_V>();
-            Sub(qInv, qNMean, S, n);
+            Sub(meanSq, root, S, n);
             PipeBarrier<PIPE_V>();
-            Sub(qNVar, qNMean, qInv, n);
+            Sub(varEps, root, meanSq, n);
             PipeBarrier<PIPE_V>();
-            Sub(meanSq, S, qNVar, n);
+            Sub(tA, S, varEps, n);
+            Sub(tB, M, meanSq, n);
             PipeBarrier<PIPE_V>();
-            Sub(varEps, M, qInv, n);
+            Add(varEps, tA, tB, n);
             PipeBarrier<PIPE_V>();
-            Add(qNVar, meanSq, varEps, n);
+            Add(varEps, varEps, Q, n);
             PipeBarrier<PIPE_V>();
-            Add(qNVar, qNVar, Q, n);
+            Add(varEps, varEps, sqAll, n);
             PipeBarrier<PIPE_V>();
-            Add(qNVar, qNVar, sqAll, n);
-            PipeBarrier<PIPE_V>();
-            Add(newVar, qNMean, qNVar, n);
+            Add(newVar, root, varEps, n);
             PipeBarrier<PIPE_V>();
         } else {
             Muls(newVar, V, betaHi_, n);
             PipeBarrier<PIPE_V>();
         }
 
-        // ---- 输出按 fp16 舍入（RNE） ----
-        LocalTensor<half> hTmp = halfTmp_.Get<half>();
-        Cast(hTmp, meanAll, RoundMode::CAST_RINT, n);
+        // ---- new_variance 输出：fp16(RNE) 舍入后按 float32 写出 ----
+        Cast(h3, newVar, RoundMode::CAST_RINT, n);
         PipeBarrier<PIPE_V>();
-        Cast(qMean, hTmp, RoundMode::CAST_NONE, n);
-        PipeBarrier<PIPE_V>();
-        Cast(hTmp, invstd, RoundMode::CAST_RINT, n);
-        PipeBarrier<PIPE_V>();
-        Cast(qInv, hTmp, RoundMode::CAST_NONE, n);
-        PipeBarrier<PIPE_V>();
-        Cast(hTmp, newMean, RoundMode::CAST_RINT, n);
-        PipeBarrier<PIPE_V>();
-        Cast(qNMean, hTmp, RoundMode::CAST_NONE, n);
-        PipeBarrier<PIPE_V>();
-        Cast(hTmp, newVar, RoundMode::CAST_RINT, n);
-        PipeBarrier<PIPE_V>();
-        Cast(qNVar, hTmp, RoundMode::CAST_NONE, n);
-        PipeBarrier<PIPE_V>();
-
-        // ---- CopyOut ----
-        const uint32_t outBytesT = static_cast<uint32_t>(len64 * static_cast<int64_t>(sizeof(T)));
-        const uint32_t outBytesF = static_cast<uint32_t>(len64 * 4);
-        DataCopyExtParams cpT{1U, outBytesT, 0U, 0U, 0U};
-        DataCopyExtParams cpF{1U, outBytesF, 0U, 0U, 0U};
-        if constexpr (std::is_same<T, half>::value) {
-            LocalTensor<half> outMean = outRawBuf_[0].Get<half>();
-            LocalTensor<half> outInv = outRawBuf_[1].Get<half>();
-            Cast(outMean, qMean, RoundMode::CAST_RINT, n);
-            Cast(outInv, qInv, RoundMode::CAST_RINT, n);
-            PipeBarrier<PIPE_ALL>();
-            DataCopyPad(batchMeanGm_[start], outMean, cpT);
-            DataCopyPad(batchInvstdGm_[start], outInv, cpT);
-        } else {
-            PipeBarrier<PIPE_ALL>();
-            DataCopyPad(batchMeanGm_[start], qMean, cpT);
-            DataCopyPad(batchInvstdGm_[start], qInv, cpT);
-        }
-        DataCopyPad(newMeanGm_[start], qNMean, cpF);
+        Cast(qNVar, h3, RoundMode::CAST_NONE, n);
+        SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
+        WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
         DataCopyPad(newVarGm_[start], qNVar, cpF);
+
         PipeBarrier<PIPE_ALL>();
     }
 }
