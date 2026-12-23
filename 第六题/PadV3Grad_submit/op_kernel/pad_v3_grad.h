@@ -155,7 +155,7 @@ private:
     __aicore__ inline int64_t StepMapD(int32_t d, int64_t coord, int64_t oldm, int32_t& dir) const;
     __aicore__ inline void CopyConstant();
     template <int32_t MODE>
-    __aicore__ inline void ScatterTile(int64_t tileStart, int32_t tileLen);
+    __aicore__ inline void ScatterTile(int64_t tileStart, int32_t tileLen, bool firstChunkReady);
     __aicore__ inline void WriteTile(int64_t tileStart, int32_t tileLen);
 
     TPipe pipe_;
@@ -210,6 +210,20 @@ __aicore__ inline void PadV3Grad<T>::LoadPaddings()
     DataCopyExtParams cp{1U, bytes, 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> pad{};
     DataCopyPad(pb, padGm_[0], cp, pad);
+
+    // 非 constant 模式：与 paddings 并行把 x 的首个分块搬入 UB，省去一次串行 DMA 往返
+    if (static_cast<int32_t>(t_->mode) != 0 && t_->xNumel > 0) {
+        int32_t xChunk = X_TILE_BYTES / static_cast<int32_t>(sizeof(T));
+        if (xChunk < 1) {
+            xChunk = 1;
+        }
+        const int64_t xNumel = t_->xNumel;
+        const int32_t cnt = static_cast<int32_t>((xNumel < xChunk) ? xNumel : xChunk);
+        LocalTensor<T> xb = xBuf_.Get<T>();
+        DataCopyExtParams cpIn{1U, static_cast<uint32_t>(cnt * static_cast<int32_t>(sizeof(T))), 0U, 0U, 0U};
+        DataCopyPadExtParams<T> padIn{};
+        DataCopyPad(xb, xGm_[0], cpIn, padIn);
+    }
     PipeBarrier<PIPE_ALL>();
     __ubuf__ int32_t* p = reinterpret_cast<__ubuf__ int32_t*>(pb.GetPhyAddr());
     int64_t flat[16];
@@ -401,7 +415,7 @@ __aicore__ inline void PadV3Grad<T>::CopyConstant()
 /* ---------------- 非 constant 模式：单个 tile 的 x 扫描累加 ---------------- */
 template <typename T>
 template <int32_t MODE>
-__aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tileLen)
+__aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tileLen, bool firstChunkReady)
 {
     const int32_t r = static_cast<int32_t>(t_->rank);
     const int32_t di = r - 1;
@@ -410,11 +424,9 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
     const int64_t frontI = front_[di];
     const uint64_t tileLenU = static_cast<uint64_t>(tileLen);
 
-    // 1) 清零本 tile 的累加器（与 v1 相同：标量清零，已验证）
-    for (int32_t i = 0; i < tileLen; ++i) {
-        acc_[i] = 0.0f;
-    }
-    PipeBarrier<PIPE_ALL>();
+    // 1) 清零本 tile 的累加器（向量 Duplicate 替代标量循环）
+    LocalTensor<float> accLoc = accBuf_.Get<float>();
+    Duplicate(accLoc, 0.0f, tileLen);
 
     // 2) 初始化外维里程表状态（0..r-2）与内维映射状态（r-1）
     int64_t coord[MAX_RANK];
@@ -445,15 +457,26 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
     }
     const int64_t xNumel = t_->xNumel;
     __ubuf__ float* accp = acc_;
+    LocalTensor<T> xb = xBuf_.Get<T>();
+
+    // 首块已在 LoadPaddings 中预取（或由本函数发起）；DMA 与 Duplicate 共用一个屏障
+    if (!firstChunkReady) {
+        const int32_t cnt0 = static_cast<int32_t>((xNumel < xChunk) ? xNumel : xChunk);
+        DataCopyExtParams cpIn0{1U, static_cast<uint32_t>(cnt0 * dbytes), 0U, 0U, 0U};
+        DataCopyPadExtParams<T> padIn0{};
+        DataCopyPad(xb, xGm_[0], cpIn0, padIn0);
+    }
+    PipeBarrier<PIPE_ALL>();
 
     for (int64_t cs = 0; cs < xNumel; cs += xChunk) {
         const int64_t rem = xNumel - cs;
         const int32_t cnt = static_cast<int32_t>((rem < xChunk) ? rem : xChunk);
-        LocalTensor<T> xb = xBuf_.Get<T>();
-        DataCopyExtParams cpIn{1U, static_cast<uint32_t>(cnt * dbytes), 0U, 0U, 0U};
-        DataCopyPadExtParams<T> pad{};
-        DataCopyPad(xb, xGm_[cs], cpIn, pad);
-        PipeBarrier<PIPE_ALL>();
+        if (cs > 0) {
+            DataCopyExtParams cpIn{1U, static_cast<uint32_t>(cnt * dbytes), 0U, 0U, 0U};
+            DataCopyPadExtParams<T> pad{};
+            DataCopyPad(xb, xGm_[cs], cpIn, pad);
+            PipeBarrier<PIPE_ALL>();
+        }
         __ubuf__ T* xp = reinterpret_cast<__ubuf__ T*>(xb.GetPhyAddr());
 
         for (int32_t j = 0; j < cnt; ++j) {
@@ -506,13 +529,23 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
                 baseMinusTile = destBase - tileStart;
             }
         }
-        PipeBarrier<PIPE_ALL>();
+        if (cs + xChunk < xNumel) {
+            PipeBarrier<PIPE_ALL>();  // 保证标量读完 xBuf 后再覆盖下一块
+        }
     }
 }
 
 template <typename T>
 __aicore__ inline void PadV3Grad<T>::WriteTile(int64_t tileStart, int32_t tileLen)
 {
+    if constexpr (std::is_same<T, float>::value) {
+        // float：acc_ 本身就是 UB 中连续的 fp32 结果，直接整块 DMA 写出（无需拷贝/转换）
+        LocalTensor<float> accLoc = accBuf_.Get<float>();
+        PipeBarrier<PIPE_ALL>();  // 标量累加写入 UB 完成后再交给 MTE3
+        DataCopyExtParams cpOut{1U, static_cast<uint32_t>(static_cast<int64_t>(tileLen) * 4), 0U, 0U, 0U};
+        DataCopyPad(yGm_[tileStart], accLoc, cpOut);
+        return;
+    }
     const int32_t dbytes = static_cast<int32_t>(sizeof(T));
     int32_t outChunk = X_TILE_BYTES / dbytes;
     if (outChunk < 1) {
@@ -524,13 +557,10 @@ __aicore__ inline void PadV3Grad<T>::WriteTile(int64_t tileStart, int32_t tileLe
             ocnt = outChunk;
         }
         LocalTensor<T> ob = xBuf_.Get<T>();
-        __ubuf__ float* of = reinterpret_cast<__ubuf__ float*>(ob.GetPhyAddr());
         __ubuf__ uint16_t* ou = reinterpret_cast<__ubuf__ uint16_t*>(ob.GetPhyAddr());
         for (int32_t k = 0; k < ocnt; ++k) {
             const float val = acc_[o + k];
-            if constexpr (std::is_same<T, float>::value) {
-                of[k] = val;
-            } else if constexpr (std::is_same<T, half>::value) {
+            if constexpr (std::is_same<T, half>::value) {
                 ou[k] = FloatToHalfBits(val);
             } else {
                 ou[k] = FloatToBf16Bits(val);
@@ -539,7 +569,9 @@ __aicore__ inline void PadV3Grad<T>::WriteTile(int64_t tileStart, int32_t tileLe
         PipeBarrier<PIPE_ALL>();
         DataCopyExtParams cpOut{1U, static_cast<uint32_t>(static_cast<int64_t>(ocnt) * dbytes), 0U, 0U, 0U};
         DataCopyPad(yGm_[tileStart + o], ob, cpOut);
-        PipeBarrier<PIPE_ALL>();
+        if (o + outChunk < tileLen) {
+            PipeBarrier<PIPE_ALL>();  // 等本次搬出读完 xBuf 再覆盖
+        }
     }
 }
 
@@ -572,20 +604,25 @@ __aicore__ inline void PadV3Grad<T>::Process()
     const int64_t numTiles = (t_->yNumel + ACC_CAP - 1) / ACC_CAP;
     const int64_t blk = static_cast<int64_t>(GetBlockIdx());
     const int64_t bnum = static_cast<int64_t>(GetBlockNum());
+    bool first = true;
     for (int64_t t = blk; t < numTiles; t += bnum) {
         const int64_t tileStart = t * ACC_CAP;
         const int64_t rem = t_->yNumel - tileStart;
         const int32_t tileLen = static_cast<int32_t>((rem < ACC_CAP) ? rem : ACC_CAP);
         if (mode == 1) {
-            ScatterTile<1>(tileStart, tileLen);
+            ScatterTile<1>(tileStart, tileLen, first);
         } else if (mode == 2) {
-            ScatterTile<2>(tileStart, tileLen);
+            ScatterTile<2>(tileStart, tileLen, first);
         } else if (mode == 3) {
-            ScatterTile<3>(tileStart, tileLen);
+            ScatterTile<3>(tileStart, tileLen, first);
         } else {
-            ScatterTile<4>(tileStart, tileLen);
+            ScatterTile<4>(tileStart, tileLen, first);
         }
         WriteTile(tileStart, tileLen);
+        if (t + bnum < numTiles) {
+            PipeBarrier<PIPE_ALL>();  // 下一 tile 复用 accBuf/xBuf，等本次搬出完成
+        }
+        first = false;
     }
 }
 

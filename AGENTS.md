@@ -98,13 +98,14 @@ git push
 | 2 | ConfusionTransposeD | 38.41 | Pass | `第二题/ConfusionTransposeD_submit/`（= 线上 id `6b27f11a85ad43bbe0c74007`） |
 | 3 | CTCLossV2 | 26.68 | Pass | `第三题/CTCLossV2_submit/`（= 线上 id `6b27f6f885ad43bbe0d79ca9`） |
 | 4 | LayerNormV3 | 33.57 | Pass | 线上最新为队友 `ltzrq1220` 提交（id `6b2b7771cab5116c9fcd06f7`，源码不可见）；归档通过版本 33.46 在 `第四题/LayerNormV3_submit/`，**不要动线上** |
-| 5 | MultilabelMarginLoss | 24.09 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v8/`，已与线上一致） |
-| 6 | PadV3Grad | 21.64 | Pass | `第六题/PadV3Grad_submit/`（= `work_v3/`，`ACC_CAP=8192`，已与线上一致） |
+| 5 | MultilabelMarginLoss | 26.71 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v11/`，id `6b2bf425cab5116c9f0282b3`；v8 备份 `_submit_v8/`） |
+| 6 | PadV3Grad | 22.69 | Pass | `第六题/PadV3Grad_submit/`（= `work_v5/`，id `6b2bf32ecab5116c9fffc661`；v3 备份 `_submit_v3/`） |
 | 7 | PReluGradUpdate | 54.60 | Pass | 队友提交，本工作区无源码，**不要动** |
 | 8 | QuantUpdateScatter | 38.62 | Pass | `第八题/QuantUpdateScatter_submit/` |
 | 9 | StridedSliceGrad | 34.21 | Pass | `第九题/StridedSliceGrad_submit/` |
 | 10 | SyncBatchNormGatherStats | 40.41 | Pass | `第十题/SyncBatchNormGatherStats_submit/` |
 
-- 团队加权总分 811.15，排名 427/1006（2026-12-23 19:02 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
-- **配额状态**：2026-12-23 当日 50/50 已用尽，平台 429 提示北京时间 2026-12-24 00:00 重置；重置后按“单题单版本、逐个对比”提交，一次只动一题。
-- 提分优先级建议：第 10 题 `work_v3`（已验证，预计 +8~12，待配额恢复后提交）→ p6 `work_v5`（DMA/屏障精简）→ p5（注意 `work_v11` 的批量 DMA 隐藏 WA 风险）。第 4 题线上 33.57 的源码不可见，归档通过版本为 33.46；不建议在本工作区改 p4。
+- 团队加权总分 818.09，排名 429/1009（2026-12-24 00:25 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
+- **配额状态**：2026-12-24 周期已用 5/50（重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
+- 提分方向：六道自有题（p1/p5/p6/p8/p9/p10）的可见用时距榜首约 3.4μs 的启动下限仍有 1~2 倍差距，主要靠减少串行 GM 往返（并行预取/突发读）、减少 `PipeBarrier<PIPE_ALL>`、缩小标量循环来提速；用户目标为冲前 60（约需 1400+ 分）。
+- 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。

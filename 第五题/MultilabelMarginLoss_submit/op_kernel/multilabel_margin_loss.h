@@ -1,19 +1,19 @@
 /*!
  * \file multilabel_margin_loss.h
- * \brief MultilabelMarginLoss 算子 kernel 类定义
+ * \brief MultilabelMarginLoss 算子 kernel 类定义（v7：批量 DMA + 单行直算快速路径）
  *
  * 语义（与 samples/reference.py 对齐，单核 AIV-only 标量实现）：
  *   1. is_target[i, :]（int32，形状 [N, C]）：扫描 target[i] 从前往后，遇到首个 <0 停止；
  *      对前缀内 t ∈ [0, C) 计数 cnt[t]++。
- *   2. losses[i] = (1/C) * Σ_{j: cnt[j]==0} Σ_{l: cnt[l]>0} cnt[l] * max(0, 1 + x[i,j] - x[i,l])
+ *   2. losses[i] = (1/C) * Σ_{j:cnt[j]==0} Σ_{l:cnt[l]>0} cnt[l] * max(0, 1 + x[i,j] - x[i,l])
  *      用 fp32 计算，最后按 x 的 dtype 输出。
  *   3. reduction: 0=none → y[N] = losses；1=mean → y[0] = mean(losses)；
  *      2=sum → y[0] = sum(losses)。
  *
- * 每行 loss 的高效计算：把 (x[i,*], cnt[*]) 按 x 升序堆排序，扫描时维护
- *   前缀权重和 prefCnt(a) / prefWX(a) = Σ_{x_l < a} cnt_l, Σ_{l: x_l < a} cnt_l * x_l
- *   f(a) = a * prefCnt - prefWX  （a = 1 + x_j）
- * 复杂度 O(C log C) 每行。
+ * v7 相对 v4 的改动（只改数据搬运，不改数值语义）：
+ *   - x / target / is_target / y 按行分块做一次批量 DataCopyPad，
+ *     避免逐行 4 次小 DMA + PipeBarrier 的固定开销；
+ *   - 行内计算完全在 UB 上完成，沿用 v4 的目标类数<=24 直算公式与堆排序回退。
  */
 
 #ifndef MULTILABELMARGINLOSS_H
@@ -30,8 +30,9 @@ namespace NsMultilabelMarginLoss {
 
 using namespace AscendC;
 
-constexpr int32_t TGT_CHUNK = 2048;   // target 分块读取元素数
-constexpr int32_t VEC_TARGET_MAX = 24; // 目标类数量不超过该阈值时走全向量路径
+constexpr int32_t BATCH_BUF_BYTES = 16384;  // x / target / is_target 批量缓冲各 32KB
+constexpr int32_t Y_BUF_BYTES = 4096;       // y 批量写出缓冲
+constexpr int32_t VEC_TARGET_MAX = 24;      // 目标类数不超过该阈值时走直算公式
 
 __aicore__ inline float HalfBitsToFloat(uint16_t h)
 {
@@ -61,7 +62,6 @@ __aicore__ inline float HalfBitsToFloat(uint16_t h)
     return cv.f;
 }
 
-/* IEEE float32 -> float16，就近取偶 */
 __aicore__ inline uint16_t FloatToHalfBits(float x)
 {
     union { float f; uint32_t u; } cv;
@@ -109,7 +109,6 @@ __aicore__ inline float Bf16BitsToFloat(uint16_t h)
     return cv.f;
 }
 
-/* float32 -> bfloat16，就近取偶 */
 __aicore__ inline uint16_t FloatToBf16Bits(float x)
 {
     union { float f; uint32_t u; } cv;
@@ -132,177 +131,6 @@ __aicore__ inline void KahanAdd(float& sum, float& comp, float v)
     const float t = sum + y;
     comp = (t - sum) - y;
     sum = t;
-}
-
-template <typename T>
-class MultilabelMarginLoss {
-public:
-    __aicore__ inline MultilabelMarginLoss() {}
-
-    __aicore__ inline void Init(GM_ADDR x, GM_ADDR target, GM_ADDR y,
-                                GM_ADDR is_target, const MultilabelMarginLossTilingData* tilingData);
-    __aicore__ inline void Process();
-
-private:
-    __aicore__ inline void LoadXRow(int64_t row);
-    __aicore__ inline void BuildCntRow(int64_t row);
-    __aicore__ inline void WriteYElem(int64_t idx, float val);
-
-    TPipe pipe_;
-    TBuf<TPosition::VECCALC> keyBuf_;   // C * float (x 行，排序 key)
-    TBuf<TPosition::VECCALC> wtBuf_;    // C * int32 (cnt / 排序权重)
-    TBuf<TPosition::VECCALC> rawBuf_;   // C * sizeof(T) 原始 x 行
-    TBuf<TPosition::VECCALC> posBuf_;   // C * int32 目标/非目标位置索引
-    TBuf<TPosition::VECCALC> tgtBuf_;   // TGT_CHUNK * int32 target 读取块
-    TBuf<TPosition::VECCALC> castBuf_;  // 单个输出元素
-
-    GlobalTensor<T> xGm_;
-    GlobalTensor<T> yGm_;
-    GlobalTensor<int32_t> tGm_;
-    GlobalTensor<int32_t> iGm_;
-
-    const MultilabelMarginLossTilingData* t_ = nullptr;
-    int64_t N_ = 0;
-    int64_t C_ = 0;
-    int64_t K_ = 0;
-    int64_t red_ = 1;
-    int32_t dt_ = 1;
-
-    __ubuf__ float* key_ = nullptr;
-    __ubuf__ int32_t* wt_ = nullptr;
-    __ubuf__ float* rawF_ = nullptr;
-    __ubuf__ uint16_t* rawU_ = nullptr;
-    __ubuf__ int32_t* pos_ = nullptr;
-    __ubuf__ int32_t* tgt_ = nullptr;
-    __ubuf__ float* castF_ = nullptr;
-    __ubuf__ uint16_t* castU_ = nullptr;
-    bool ready_ = false;
-};
-
-template <typename T>
-__aicore__ inline void MultilabelMarginLoss<T>::Init(GM_ADDR x, GM_ADDR target, GM_ADDR y,
-                                                     GM_ADDR is_target,
-                                                     const MultilabelMarginLossTilingData* tilingData)
-{
-    t_ = tilingData;
-    if (tilingData == nullptr) {
-        return;
-    }
-    N_ = tilingData->N;
-    C_ = tilingData->C;
-    K_ = tilingData->K;
-    red_ = tilingData->reduction;
-    dt_ = static_cast<int32_t>(tilingData->xDtype);
-    if (N_ <= 0 || C_ <= 0) {
-        return;
-    }
-    const uint64_t xNumel = static_cast<uint64_t>(N_) * static_cast<uint64_t>(C_);
-    const uint64_t kNumel = static_cast<uint64_t>(N_) * static_cast<uint64_t>(K_ > 0 ? K_ : 1);
-    const uint64_t yNumel = (red_ == 0) ? static_cast<uint64_t>(N_) : 1ULL;
-    xGm_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(x), xNumel);
-    yGm_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(y), yNumel);
-    tGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(target), kNumel);
-    iGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(is_target), xNumel);
-
-    const uint32_t cBytes = static_cast<uint32_t>(C_) * 4U;
-    pipe_.InitBuffer(keyBuf_, cBytes);
-    pipe_.InitBuffer(wtBuf_, cBytes);
-    pipe_.InitBuffer(rawBuf_, cBytes);
-    pipe_.InitBuffer(posBuf_, cBytes);
-    pipe_.InitBuffer(tgtBuf_, static_cast<uint32_t>(TGT_CHUNK) * 4U);
-    pipe_.InitBuffer(castBuf_, 16U);
-
-    key_ = reinterpret_cast<__ubuf__ float*>(keyBuf_.Get<float>().GetPhyAddr());
-    wt_ = reinterpret_cast<__ubuf__ int32_t*>(wtBuf_.Get<int32_t>().GetPhyAddr());
-    rawF_ = reinterpret_cast<__ubuf__ float*>(rawBuf_.Get<float>().GetPhyAddr());
-    rawU_ = reinterpret_cast<__ubuf__ uint16_t*>(rawBuf_.Get<uint16_t>().GetPhyAddr());
-    pos_ = reinterpret_cast<__ubuf__ int32_t*>(posBuf_.Get<int32_t>().GetPhyAddr());
-    tgt_ = reinterpret_cast<__ubuf__ int32_t*>(tgtBuf_.Get<int32_t>().GetPhyAddr());
-    castF_ = reinterpret_cast<__ubuf__ float*>(castBuf_.Get<float>().GetPhyAddr());
-    castU_ = reinterpret_cast<__ubuf__ uint16_t*>(castBuf_.Get<uint16_t>().GetPhyAddr());
-    ready_ = true;
-}
-
-template <typename T>
-__aicore__ inline void MultilabelMarginLoss<T>::LoadXRow(int64_t row)
-{
-    const int32_t c = static_cast<int32_t>(C_);
-    const uint32_t bytes = static_cast<uint32_t>(C_ * static_cast<int64_t>(sizeof(T)));
-    LocalTensor<T> rb = rawBuf_.Get<T>();
-    DataCopyExtParams cp{1U, bytes, 0U, 0U, 0U};
-    DataCopyPadExtParams<T> pad{};
-    DataCopyPad(rb, xGm_[row * C_], cp, pad);
-    PipeBarrier<PIPE_ALL>();
-    if (dt_ == 1) {
-        for (int32_t j = 0; j < c; ++j) {
-            key_[j] = rawF_[j];
-        }
-    } else if (dt_ == 2) {
-        for (int32_t j = 0; j < c; ++j) {
-            key_[j] = Bf16BitsToFloat(rawU_[j]);
-        }
-    } else {
-        for (int32_t j = 0; j < c; ++j) {
-            key_[j] = HalfBitsToFloat(rawU_[j]);
-        }
-    }
-}
-
-template <typename T>
-__aicore__ inline void MultilabelMarginLoss<T>::BuildCntRow(int64_t row)
-{
-    const int32_t c = static_cast<int32_t>(C_);
-    for (int32_t j = 0; j < c; ++j) {
-        wt_[j] = 0;
-    }
-    LocalTensor<int32_t> tb = tgtBuf_.Get<int32_t>();
-    const int32_t k = static_cast<int32_t>(K_);
-    bool stopped = false;
-    int32_t pos = 0;
-    while (pos < k && !stopped) {
-        int32_t cnt = k - pos;
-        if (cnt > TGT_CHUNK) {
-            cnt = TGT_CHUNK;
-        }
-        DataCopyExtParams cp{1U, static_cast<uint32_t>(cnt) * 4U, 0U, 0U, 0U};
-        DataCopyPadExtParams<int32_t> pad{};
-        DataCopyPad(tb, tGm_[row * K_ + pos], cp, pad);
-        PipeBarrier<PIPE_ALL>();
-        for (int32_t j = 0; j < cnt; ++j) {
-            const int32_t v = tgt_[j];
-            if (v < 0) {
-                stopped = true;
-                break;
-            }
-            if (v < c) {
-                wt_[v] += 1;
-            }
-        }
-        pos += cnt;
-    }
-    // 写 is_target 行
-    PipeBarrier<PIPE_ALL>();
-    LocalTensor<int32_t> wb = wtBuf_.Get<int32_t>();
-    DataCopyExtParams cpOut{1U, static_cast<uint32_t>(C_) * 4U, 0U, 0U, 0U};
-    DataCopyPad(iGm_[row * C_], wb, cpOut);
-    PipeBarrier<PIPE_ALL>();
-}
-
-template <typename T>
-__aicore__ inline void MultilabelMarginLoss<T>::WriteYElem(int64_t idx, float val)
-{
-    LocalTensor<T> cb = castBuf_.Get<T>();
-    if (dt_ == 1) {
-        castF_[0] = val;
-    } else if (dt_ == 2) {
-        castU_[0] = FloatToBf16Bits(val);
-    } else {
-        castU_[0] = FloatToHalfBits(val);
-    }
-    PipeBarrier<PIPE_ALL>();
-    DataCopyExtParams cp{1U, static_cast<uint32_t>(sizeof(T)), 0U, 0U, 0U};
-    DataCopyPad(yGm_[idx], cb, cp);
-    PipeBarrier<PIPE_ALL>();
 }
 
 __aicore__ inline void SwapPair(__ubuf__ float* key, __ubuf__ int32_t* wt, int32_t a, int32_t b)
@@ -350,91 +178,316 @@ __aicore__ inline void HeapSort(__ubuf__ float* key, __ubuf__ int32_t* wt, int32
 }
 
 template <typename T>
+class MultilabelMarginLoss {
+public:
+    __aicore__ inline MultilabelMarginLoss() {}
+
+    __aicore__ inline void Init(GM_ADDR x, GM_ADDR target, GM_ADDR y,
+                                GM_ADDR is_target, const MultilabelMarginLossTilingData* tilingData);
+    __aicore__ inline void Process();
+
+private:
+    __aicore__ inline float RowLoss(int32_t c, int32_t k, __ubuf__ uint8_t* xRow, __ubuf__ int32_t* tRow,
+                                    __ubuf__ int32_t* outRow);
+    __aicore__ inline void BatchCopyIn(int64_t r0, int32_t xCnt, int32_t tCnt);
+    __aicore__ inline void BatchCopyOut(int64_t r0, int32_t oCnt, int32_t yCnt);
+
+    TPipe pipe_;
+    TBuf<TPosition::VECCALC> keyBuf_;   // C * float (x 行，排序 key)
+    TBuf<TPosition::VECCALC> wtBuf_;    // C * int32 (cnt / 排序权重)
+    TBuf<TPosition::VECCALC> posBuf_;   // C * int32 目标/非目标位置索引
+    TBuf<TPosition::VECCALC> xBatch_;   // 批量 x
+    TBuf<TPosition::VECCALC> tBatch_;   // 批量 target
+    TBuf<TPosition::VECCALC> oBatch_;   // 批量 is_target
+    TBuf<TPosition::VECCALC> yBatch_;   // 批量 y
+
+    GlobalTensor<T> xGm_;
+    GlobalTensor<T> yGm_;
+    GlobalTensor<int32_t> tGm_;
+    GlobalTensor<int32_t> iGm_;
+
+    const MultilabelMarginLossTilingData* t_ = nullptr;
+    int64_t N_ = 0;
+    int64_t C_ = 0;
+    int64_t K_ = 0;
+    int64_t red_ = 1;
+    int32_t dt_ = 1;
+    int32_t dbytes_ = 4;
+    int32_t batchRows_ = 1;
+
+    __ubuf__ float* key_ = nullptr;
+    __ubuf__ int32_t* wt_ = nullptr;
+    __ubuf__ int32_t* pos_ = nullptr;
+    __ubuf__ uint8_t* xb_ = nullptr;
+    __ubuf__ int32_t* tb_ = nullptr;
+    __ubuf__ int32_t* ob_ = nullptr;
+    __ubuf__ uint8_t* yb_ = nullptr;
+    bool ready_ = false;
+};
+
+template <typename T>
+__aicore__ inline void MultilabelMarginLoss<T>::Init(GM_ADDR x, GM_ADDR target, GM_ADDR y,
+                                                     GM_ADDR is_target,
+                                                     const MultilabelMarginLossTilingData* tilingData)
+{
+    t_ = tilingData;
+    if (tilingData == nullptr) {
+        return;
+    }
+    N_ = tilingData->N;
+    C_ = tilingData->C;
+    K_ = tilingData->K;
+    red_ = tilingData->reduction;
+    dt_ = static_cast<int32_t>(tilingData->xDtype);
+    dbytes_ = (dt_ == 1) ? 4 : 2;
+    if (N_ <= 0 || C_ <= 0) {
+        return;
+    }
+    const uint64_t xNumel = static_cast<uint64_t>(N_) * static_cast<uint64_t>(C_);
+    const uint64_t kNumel = static_cast<uint64_t>(N_) * static_cast<uint64_t>(K_ > 0 ? K_ : 1);
+    const uint64_t yNumel = (red_ == 0) ? static_cast<uint64_t>(N_) : 1ULL;
+    xGm_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(x), xNumel);
+    yGm_.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(y), yNumel);
+    tGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(target), kNumel);
+    iGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(is_target), xNumel);
+
+    const uint32_t cBytes = static_cast<uint32_t>(C_) * 4U;
+    const uint32_t xRowBytes = static_cast<uint32_t>(C_ * dbytes_);
+    const uint32_t kRowBytes = static_cast<uint32_t>(C_ > 0 ? K_ : 0) * 4U;
+    const uint32_t xBufBytes = (xRowBytes > BATCH_BUF_BYTES) ? xRowBytes : BATCH_BUF_BYTES;
+    const uint32_t tBufBytes = (kRowBytes > BATCH_BUF_BYTES) ? kRowBytes : BATCH_BUF_BYTES;
+    const uint32_t oBufBytes = (cBytes > BATCH_BUF_BYTES) ? cBytes : BATCH_BUF_BYTES;
+    pipe_.InitBuffer(keyBuf_, cBytes);
+    pipe_.InitBuffer(wtBuf_, cBytes);
+    pipe_.InitBuffer(posBuf_, cBytes);
+    pipe_.InitBuffer(xBatch_, xBufBytes);
+    pipe_.InitBuffer(tBatch_, tBufBytes);
+    pipe_.InitBuffer(oBatch_, oBufBytes);
+    pipe_.InitBuffer(yBatch_, Y_BUF_BYTES);
+
+    key_ = reinterpret_cast<__ubuf__ float*>(keyBuf_.Get<float>().GetPhyAddr());
+    wt_ = reinterpret_cast<__ubuf__ int32_t*>(wtBuf_.Get<int32_t>().GetPhyAddr());
+    pos_ = reinterpret_cast<__ubuf__ int32_t*>(posBuf_.Get<int32_t>().GetPhyAddr());
+    xb_ = reinterpret_cast<__ubuf__ uint8_t*>(xBatch_.Get<T>().GetPhyAddr());
+    tb_ = reinterpret_cast<__ubuf__ int32_t*>(tBatch_.Get<int32_t>().GetPhyAddr());
+    ob_ = reinterpret_cast<__ubuf__ int32_t*>(oBatch_.Get<int32_t>().GetPhyAddr());
+    yb_ = reinterpret_cast<__ubuf__ uint8_t*>(yBatch_.Get<T>().GetPhyAddr());
+
+    int64_t perRow = static_cast<int64_t>(C_) * dbytes_;
+    if (perRow < static_cast<int64_t>(K_) * 4) {
+        perRow = static_cast<int64_t>(K_) * 4;
+    }
+    if (perRow < static_cast<int64_t>(C_) * 4) {
+        perRow = static_cast<int64_t>(C_) * 4;
+    }
+    batchRows_ = static_cast<int32_t>(BATCH_BUF_BYTES / perRow);
+    if (batchRows_ > 256) {
+        batchRows_ = 256;
+    }
+    if (batchRows_ < 1) {
+        batchRows_ = 1;
+    }
+    const int32_t yCap = Y_BUF_BYTES / dbytes_;
+    if (batchRows_ > yCap) {
+        batchRows_ = yCap;
+    }
+    ready_ = true;
+}
+
+template <typename T>
+__aicore__ inline void MultilabelMarginLoss<T>::BatchCopyIn(int64_t r0, int32_t xCnt, int32_t tCnt)
+{
+    LocalTensor<T> xLoc = xBatch_.Get<T>();
+    DataCopyExtParams cpx{1U, static_cast<uint32_t>(static_cast<int64_t>(xCnt) * dbytes_), 0U, 0U, 0U};
+    DataCopyPadExtParams<T> padx{};
+    DataCopyPad(xLoc, xGm_[r0 * C_], cpx, padx);
+
+    LocalTensor<int32_t> tLoc = tBatch_.Get<int32_t>();
+    if (tCnt > 0) {
+        DataCopyExtParams cpt{1U, static_cast<uint32_t>(tCnt) * 4U, 0U, 0U, 0U};
+        DataCopyPadExtParams<int32_t> padt{};
+        DataCopyPad(tLoc, tGm_[r0 * K_], cpt, padt);
+    }
+    PipeBarrier<PIPE_ALL>();
+}
+
+template <typename T>
+__aicore__ inline void MultilabelMarginLoss<T>::BatchCopyOut(int64_t r0, int32_t oCnt, int32_t yCnt)
+{
+    PipeBarrier<PIPE_ALL>();
+    LocalTensor<int32_t> oLoc = oBatch_.Get<int32_t>();
+    DataCopyExtParams cpo{1U, static_cast<uint32_t>(static_cast<int64_t>(oCnt) * 4U), 0U, 0U, 0U};
+    DataCopyPad(iGm_[r0 * C_], oLoc, cpo);
+    if (red_ == 0 && yCnt > 0) {
+        LocalTensor<T> yLoc = yBatch_.Get<T>();
+        DataCopyExtParams cpy{1U, static_cast<uint32_t>(static_cast<int64_t>(yCnt) * dbytes_), 0U, 0U, 0U};
+        DataCopyPad(yGm_[r0], yLoc, cpy);
+    }
+    // 末次屏障由下一次 BatchCopyIn 的屏障（或核退出）统一完成，省一次串行等待
+}
+
+template <typename T>
+__aicore__ inline float MultilabelMarginLoss<T>::RowLoss(int32_t c, int32_t k,
+                                                          __ubuf__ uint8_t* xRow, __ubuf__ int32_t* tRow,
+                                                          __ubuf__ int32_t* outRow)
+{
+    for (int32_t j = 0; j < c; ++j) {
+        wt_[j] = 0;
+    }
+    int32_t tCount = 0;
+    const int32_t kk = (k > 0) ? k : 0;
+    for (int32_t j = 0; j < kk; ++j) {
+        const int32_t v = tRow[j];
+        if (v < 0) {
+            break;
+        }
+        if (v < c) {
+            if (wt_[v] == 0) {
+                tCount += 1;
+            }
+            wt_[v] += 1;
+        }
+    }
+    const int32_t oCount = c - tCount;
+    const bool doCalc = (tCount > 0 && oCount > 0);
+    const bool direct = doCalc && (tCount <= VEC_TARGET_MAX);
+
+    // fp32 输入时 x 行本身就是连续的 fp32，可直接作为 key 使用（HeapSort 原地重排无副作用）
+    __ubuf__ float* keyp = key_;
+    // pos_ 复用：前 tCount 个 int32 存目标类下标，后 oCount 个槽位按 float 存非目标类 x 值
+    __ubuf__ float* posf = reinterpret_cast<__ubuf__ float*>(pos_);
+    if (doCalc && dt_ == 1) {
+        keyp = reinterpret_cast<__ubuf__ float*>(xRow);
+    }
+
+    // 单趟：写 is_target 输出 + 拷贝/转换 key + 建目标/非目标分区
+    int32_t tIdx = 0;
+    int32_t oIdx = tCount;
+    for (int32_t j = 0; j < c; ++j) {
+        const int32_t wj = wt_[j];
+        outRow[j] = wj;
+        if (!doCalc) {
+            continue;
+        }
+        float kv = 0.0f;
+        if (keyp != key_) {
+            kv = reinterpret_cast<const __ubuf__ float*>(xRow)[j];
+        } else if (dt_ == 2) {
+            kv = Bf16BitsToFloat(reinterpret_cast<const __ubuf__ uint16_t*>(xRow)[j]);
+            key_[j] = kv;
+        } else {
+            kv = HalfBitsToFloat(reinterpret_cast<const __ubuf__ uint16_t*>(xRow)[j]);
+            key_[j] = kv;
+        }
+        if (direct) {
+            if (wj > 0) {
+                pos_[tIdx++] = j;
+            } else {
+                posf[oIdx++] = kv;
+            }
+        }
+    }
+
+    float loss = 0.0f;
+    if (doCalc) {
+        if (direct) {
+            float sum = 0.0f;
+            for (int32_t q = 0; q < tCount; ++q) {
+                const int32_t l = pos_[q];
+                const float base = 1.0f - keyp[l];
+                const float wf = static_cast<float>(wt_[l]);
+                for (int32_t p = 0; p < oCount; ++p) {
+                    const float d = posf[tCount + p] + base;
+                    if (d > 0.0f) {
+                        sum += d * wf;
+                    }
+                }
+            }
+            loss = sum / static_cast<float>(c);
+        } else {
+            HeapSort(keyp, wt_, c);
+            float sum = 0.0f;
+            float sumComp = 0.0f;
+            float prefCnt = 0.0f;
+            float prefWX = 0.0f;
+            float prefComp = 0.0f;
+            int32_t p = 0;
+            for (int32_t i = 0; i < c; ++i) {
+                if (wt_[i] == 0) {
+                    const float a = keyp[i] + 1.0f;
+                    while (p < c && keyp[p] < a) {
+                        const int32_t w = wt_[p];
+                        if (w != 0) {
+                            prefCnt += static_cast<float>(w);
+                            KahanAdd(prefWX, prefComp, static_cast<float>(w) * keyp[p]);
+                        }
+                        ++p;
+                    }
+                    const float f = a * prefCnt - prefWX;
+                    KahanAdd(sum, sumComp, f);
+                }
+            }
+            loss = sum / static_cast<float>(c);
+        }
+    }
+    return loss;
+}
+
+template <typename T>
 __aicore__ inline void MultilabelMarginLoss<T>::Process()
 {
     if (!ready_ || t_ == nullptr) {
         return;
     }
     const int32_t c = static_cast<int32_t>(C_);
+    const int32_t k = static_cast<int32_t>(K_);
     float totalSum = 0.0f;
     float totalComp = 0.0f;
     const int64_t blk = static_cast<int64_t>(GetBlockIdx());
     const int64_t bnum = static_cast<int64_t>(GetBlockNum());
-    for (int64_t row = blk; row < N_; row += bnum) {
-        LoadXRow(row);
-        BuildCntRow(row);
-        int32_t tCount = 0;
-        for (int32_t j = 0; j < c; ++j) {
-            if (wt_[j] > 0) {
-                tCount += 1;
-            }
-        }
-        const int32_t oCount = c - tCount;
-        float loss = 0.0f;
-        if (tCount > 0 && oCount > 0) {
-            if (tCount <= VEC_TARGET_MAX) {
-                // 直算快速路径：loss = (1/C) * sum_{j:cnt=0} sum_{l:cnt>0} cnt[l]*max(0, 1+x[j]-x[l])
-                // 目标类数 m 较小时 O(m*C) 标量循环显著快于 O(C log C) 堆排序；
-                // 预存目标/非目标位置索引，消除内层分支。
-                int32_t tIdx = 0;
-                int32_t oIdx = tCount;
-                for (int32_t j = 0; j < c; ++j) {
-                    if (wt_[j] > 0) {
-                        pos_[tIdx++] = j;
-                    } else {
-                        pos_[oIdx++] = j;
-                    }
-                }
-                float sum = 0.0f;
-                for (int32_t q = 0; q < tCount; ++q) {
-                    const int32_t l = pos_[q];
-                    const float base = 1.0f - key_[l];
-                    const float wf = static_cast<float>(wt_[l]);
-                    for (int32_t p = 0; p < oCount; ++p) {
-                        const float d = key_[pos_[tCount + p]] + base;
-                        if (d > 0.0f) {
-                            sum += d * wf;
-                        }
-                    }
-                }
-                loss = sum / static_cast<float>(c);
-            } else {
-                HeapSort(key_, wt_, c);
-                float sum = 0.0f;
-                float sumComp = 0.0f;
-                float prefCnt = 0.0f;
-                float prefWX = 0.0f;
-                float prefComp = 0.0f;
-                int32_t p = 0;
-                for (int32_t i = 0; i < c; ++i) {
-                    if (wt_[i] == 0) {
-                        const float a = key_[i] + 1.0f;
-                        while (p < c && key_[p] < a) {
-                            const int32_t w = wt_[p];
-                            if (w != 0) {
-                                prefCnt += static_cast<float>(w);
-                                KahanAdd(prefWX, prefComp, static_cast<float>(w) * key_[p]);
-                            }
-                            ++p;
-                        }
-                        const float f = a * prefCnt - prefWX;
-                        KahanAdd(sum, sumComp, f);
-                    }
-                }
-                loss = sum / static_cast<float>(c);
-            }
-        }
-        if (red_ == 0) {
-            WriteYElem(row, loss);
-        } else {
-            KahanAdd(totalSum, totalComp, loss);
-        }
+    int64_t rowBegin = 0;
+    int64_t rowEnd = N_;
+    if (bnum > 1) {
+        rowBegin = (N_ * blk) / bnum;
+        rowEnd = (N_ * (blk + 1)) / bnum;
     }
-    if (red_ == 1) {
-        const float v = totalSum / static_cast<float>(N_);
-        WriteYElem(0, v);
-    } else if (red_ == 2) {
-        WriteYElem(0, totalSum);
+    for (int64_t r0 = rowBegin; r0 < rowEnd; r0 += batchRows_) {
+        int32_t rows = static_cast<int32_t>(rowEnd - r0);
+        if (rows > batchRows_) {
+            rows = batchRows_;
+        }
+        BatchCopyIn(r0, rows * c, rows * k);
+        for (int32_t i = 0; i < rows; ++i) {
+            __ubuf__ int32_t* outRow = ob_ + static_cast<int64_t>(i) * c;
+            const float loss = RowLoss(c, k, xb_ + static_cast<int64_t>(i) * c * dbytes_,
+                                       tb_ + static_cast<int64_t>(i) * k, outRow);
+            if (red_ == 0) {
+                if (dt_ == 1) {
+                    reinterpret_cast<__ubuf__ float*>(yb_)[i] = loss;
+                } else if (dt_ == 2) {
+                    reinterpret_cast<__ubuf__ uint16_t*>(yb_)[i] = FloatToBf16Bits(loss);
+                } else {
+                    reinterpret_cast<__ubuf__ uint16_t*>(yb_)[i] = FloatToHalfBits(loss);
+                }
+            } else {
+                KahanAdd(totalSum, totalComp, loss);
+            }
+        }
+        BatchCopyOut(r0, rows * c, (red_ == 0) ? rows : 0);
+    }
+    if ((red_ == 1 || red_ == 2) && blk == 0) {
+        const float v = (red_ == 1) ? (totalSum / static_cast<float>(N_)) : totalSum;
+        LocalTensor<T> cb = yBatch_.Get<T>();
+        if (dt_ == 1) {
+            reinterpret_cast<__ubuf__ float*>(yb_)[0] = v;
+        } else if (dt_ == 2) {
+            reinterpret_cast<__ubuf__ uint16_t*>(yb_)[0] = FloatToBf16Bits(v);
+        } else {
+            reinterpret_cast<__ubuf__ uint16_t*>(yb_)[0] = FloatToHalfBits(v);
+        }
+        PipeBarrier<PIPE_ALL>();
+        DataCopyExtParams cp{1U, static_cast<uint32_t>(dbytes_), 0U, 0U, 0U};
+        DataCopyPad(yGm_[0], cb, cp);
     }
 }
 
