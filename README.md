@@ -99,6 +99,7 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
   - 第 1 题 `work_v1` 提交 Pass 47.69（低于最高 49.01，可见用时 4.51/4.60/5.11/4.93/4.58 反而略慢），已立即重交 `ConcatD_submit/` 回滚；同版本波动当前线上 46.9（submit 仍为最高分代码）。
   - 第 8 题 `work_v9` Pass **47.69**（原 39.63，可见用时 5.74/6.05/6.21/5.80/6.68 → 4.957/5.187/5.370/5.147/5.703，50/50 通过），已同步 submit/zip/README；结论：`work_v8` TLE 根因是 `SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)`（该路径改回 `PipeBarrier<PIPE_ALL>` 即通过）。
   - 第 6 题 `work_v8`（细粒度事件同步：MTE2_S / MTE2_V / V_S / S_V / V_MTE3 / S_MTE3 替换全部 PIPE_ALL，Duplicate 与首块 DMA 重叠）已离线语法通过，待提交验证（`work_v7` 为另一会话的合并屏障候选，线上未提分已回滚）。
+  - 01:03 轮（浏览器提交，本账号张艺箫）：第 5 题 `work_v12`（mean/sum 的标量 y 写回并入最后一批 `BatchCopyOut`，合并一次屏障）Pass **26.84**（原 26.71；可见用时 6.38/6.04/7.52/6.80/8.28 → 6.15/5.85/7.43/6.74/8.30），已同步 submit/zip/README（v11 备份在 `MultilabelMarginLoss_submit_v11/`）；第 6 题 `work_v7`（首 tile `Duplicate` 提前到 `LoadPaddings` 并行、省一次 `PIPE_ALL`）Pass 23.88（用时 6.647/6.797/6.597/6.477/6.173），未超 23.91 → 重交 `work_v6` 回滚，回滚后 Pass 23.86（用时 6.634/6.720/6.624/6.534/6.044，分数波动）；`work_v7/` 存档，submit 仍为 `work_v6/`。
   - 第 9 题 `work_v3` WA 详情：仅可见 tc2 失败（precision_ratio 0.90625，其余 Pass），时间 5.57/6.62 明显快于 submit（6.26/7.44）；改动为规格张量并行 DMA 预取 + 去 ZeroOutput 末尾屏障 + CopyRange 单缓冲，根因待定位，下一步做仅保留规格 DMA 预取的窄改动版 `work_v5`。
   - 当日配额已用 13/50，加权总分 836.93，排名 413/1009；目标冲击前 60（前 50 门槛约 1457.74 分）。
 

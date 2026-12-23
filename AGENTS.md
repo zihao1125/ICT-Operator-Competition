@@ -60,7 +60,7 @@ git push
 - 第 4 题 LayerNormV3 线上最新为队友 `ltzrq1220` 提交的 Pass 33.57（2026-12-23T07:25:37Z，id `6b2b7771cab5116c9fcd06f7`，该版本源码 API 403 不可见）；本仓库已归档队友提供的通过版本 #2098454（33.46，`第四题/LayerNormV3_submit/`，提交 id `6b287d8485ad43bbe0f98757`）、原 WA 工程 `work_wa_53d4e14/` 与 `work_p4A~W` 诊断脚本，均保留勿删。不要用本地 WA 草稿或低于 33.57 的版本覆盖线上；33.46 归档版只作为通过版本回退点。
 - 第 2、3 题源码已归档在 `第二题/`、`第三题/`，分别与线上最新通过提交（`6b27f11a...`、`6b27f6f8...`）对应；第 7 题仍无源码。
 - 所有 `work_*` 实验目录、`.workbuddy/memory/` 历史日志均为存档，**不要删除**。
-- 本地 `submit/` 已与线上最佳同步：`第五题/MultilabelMarginLoss_submit/` = `work_v8/`；`第六题/PadV3Grad_submit/` = `work_v3/`（`ACC_CAP=8192`）。改动前仍应先用 API 或 `verify/` 比对。
+- 本地 `submit/` 已与线上最佳同步：`第五题/MultilabelMarginLoss_submit/` = `work_v12/`（26.84）；`第六题/PadV3Grad_submit/` = `work_v6/`（向量 Cast half/bf16，23.86 回滚重交；同版本历史最高 23.91）。改动前仍应先用 API 或 `verify/` 比对。
 - 第 5 题 `work_v11` 建立在 `work_v7`/`work_v9` 的批量 DMA 路径上，而 `work_v9` 线上出现过隐藏测试点 WA（可见 5/5 Pass，整体 Wrong Answer；补 `PipeBarrier` 无效）；未定位前**不要提交**批量 DMA 版本。
 
 ## 5. 提分与回滚规则（强制，任何 AI 必须遵守）
@@ -94,19 +94,20 @@ git push
 
 | 题 | 算子 | 最高分 | 状态 | 最高分版本位置 |
 | :-: | :--- | :---: | :--: | :--- |
-| 1 | ConcatD | 49.01 | Pass | `第一题/ConcatD_submit/`（id `6b2ad6accab5116c9faba093`） |
+| 1 | ConcatD | 46.90 | Pass | `第一题/ConcatD_submit/`（线上 id 2156379；历史最高 49.01） |
 | 2 | ConfusionTransposeD | 38.41 | Pass | `第二题/ConfusionTransposeD_submit/`（= 线上 id `6b27f11a85ad43bbe0c74007`） |
-| 3 | CTCLossV2 | 26.68 | Pass | `第三题/CTCLossV2_submit/`（= 线上 id `6b27f6f885ad43bbe0d79ca9`） |
+| 3 | CTCLossV2 | 26.66 | Pass | `第三题/CTCLossV2_submit/`（= 线上 id `6b27f6f885ad43bbe0d79ca9`） |
 | 4 | LayerNormV3 | 33.57 | Pass | 线上最新为队友 `ltzrq1220` 提交（id `6b2b7771cab5116c9fcd06f7`，源码不可见）；归档通过版本 33.46 在 `第四题/LayerNormV3_submit/`，**不要动线上** |
-| 5 | MultilabelMarginLoss | 26.84 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v11/`，线上最新 id `6b2bfebfcab5116c9f1d1ca6`，队友复提；v8 备份 `_submit_v8/`） |
-| 6 | PadV3Grad | 23.91 | Pass | `第六题/PadV3Grad_submit/`（= `work_v6/`，id `6b2bfae0cab5116c9f138eaf`；v5 备份 `_submit_v5/`，v3 备份 `_submit_v3/`） |
-| 7 | PReluGradUpdate | 54.60 | Pass | 队友提交，本工作区无源码，**不要动** |
+| 5 | MultilabelMarginLoss | 26.84 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v12/`，线上最新 id `6b2bfebfcab5116c9f1d1ca6`，ID 2156405，本账号张艺箫提交；v11 备份 `_submit_v11/`，v8 备份 `_submit_v8/`） |
+| 6 | PadV3Grad | 23.86 | Pass | `第六题/PadV3Grad_submit/`（= `work_v6/`，回滚重交 id `6b2bfe02cab5116c9f1b4eb1`，ID 2156353；同版本历史最高 23.91 = id `6b2bfae0cab5116c9f138eaf`；v5 备份 `_submit_v5/`，v3 备份 `_submit_v3/`；新候选 `work_v8` 细粒度事件待验证） |
+| 7 | PReluGradUpdate | 54.59 | Pass | 队友提交，本工作区无源码，**不要动** |
 | 8 | QuantUpdateScatter | 47.69 | Pass | `第八题/QuantUpdateScatter_submit/`（= `work_v9/`，id `6b2bff35cab5116c9f1e4a24`；39.63 备份 `_submit_bak_3963/`；`work_v8` 为 V_MTE3 事件导致隐藏 TLE 的反例） |
-| 9 | StridedSliceGrad | 34.21 | Pass | `第九题/StridedSliceGrad_submit/` |
+| 9 | StridedSliceGrad | 34.01 | Pass | `第九题/StridedSliceGrad_submit/`（线上 id 2155857） |
 | 10 | SyncBatchNormGatherStats | 41.64 | Pass | `第十题/SyncBatchNormGatherStats_submit/`（= `work_v4/`，id `6b2bfc8ecab5116c9f17c0e4`；旧版备份 `_submit_bak_3972/`） |
 
 - 团队加权总分 836.93，排名 413/1009（2026-12-24 01:10 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
-- **配额状态**：2026-12-24 周期已用 13/50（重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
+- **配额状态**：2026-12-24 周期已用约 13/50（含本账号张艺箫 3/50；重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
 - 提分方向：六道自有题（p1/p5/p6/p8/p9/p10）的可见用时距榜首约 3.4μs 的启动下限仍有 1~2 倍差距，主要靠减少串行 GM 往返（并行预取/突发读）、减少 `PipeBarrier<PIPE_ALL>`、缩小标量循环来提速；用户目标为冲前 60（约需 1458+ 分）。
 - 第八题经验：`SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)` 在 `ProcessFastPipelined` 路径上会导致隐藏用例 TLE，改用 `PipeBarrier<PIPE_ALL>` 即 50/50 通过；后续该题不轻易用 V_MTE3 事件。第六题 `work_v8` 已用细粒度事件（MTE2_S/MTE2_V/V_S/S_V/V_MTE3/S_MTE3）替换 PIPE_ALL，待线上验证。
-- 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。
+- 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71，**v12 合并屏障线上 Pass 26.84**；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。
+- 第 6 题 `work_v7`（首 tile `Duplicate` 提前到 `LoadPaddings` 并行 + 省一次 `PIPE_ALL`）线上 Pass 23.88，未超 23.91，已回滚重交 `work_v6`（23.86，波动）；`work_v7/` 留作反例存档，不要再提交该版本。
