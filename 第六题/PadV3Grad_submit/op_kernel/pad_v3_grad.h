@@ -174,6 +174,7 @@ private:
     int64_t yStride_[MAX_RANK];
     __ubuf__ float* acc_ = nullptr;
     bool ready_ = false;
+    bool xPrefetched_ = false;
 };
 
 template <typename T>
@@ -212,8 +213,10 @@ __aicore__ inline void PadV3Grad<T>::LoadPaddings()
     DataCopyExtParams cp{1U, bytes, 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> pad{};
     DataCopyPad(pb, padGm_[0], cp, pad);
+    SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
 
     // 非 constant 模式：与 paddings 并行把 x 的首个分块搬入 UB，省去一次串行 DMA 往返
+    xPrefetched_ = false;
     if (static_cast<int32_t>(t_->mode) != 0 && t_->xNumel > 0) {
         int32_t xChunk = X_TILE_BYTES / static_cast<int32_t>(sizeof(T));
         if constexpr (!std::is_same<T, float>::value) {
@@ -230,8 +233,14 @@ __aicore__ inline void PadV3Grad<T>::LoadPaddings()
         DataCopyExtParams cpIn{1U, static_cast<uint32_t>(cnt * static_cast<int32_t>(sizeof(T))), 0U, 0U, 0U};
         DataCopyPadExtParams<T> padIn{};
         DataCopyPad(xb, xGm_[0], cpIn, padIn);
+        if constexpr (std::is_same<T, float>::value) {
+            SetFlag<HardEvent::MTE2_S>(EVENT_ID1);
+        } else {
+            SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        }
+        xPrefetched_ = true;
     }
-    PipeBarrier<PIPE_ALL>();
+    WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
     __ubuf__ int32_t* p = reinterpret_cast<__ubuf__ int32_t*>(pb.GetPhyAddr());
     int64_t flat[16];
     for (int32_t i = 0; i < 2 * r; ++i) {
@@ -395,10 +404,12 @@ __aicore__ inline void PadV3Grad<T>::CopyConstant()
             DataCopyExtParams cpin{1U, cnt * static_cast<uint32_t>(dbytes), 0U, 0U, 0U};
             DataCopyPadExtParams<T> pad{};
             DataCopyPad(ub, xGm_[runX + off], cpin, pad);
-            PipeBarrier<PIPE_ALL>();
+            SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
+            WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
             DataCopyExtParams cpout{1U, cnt * static_cast<uint32_t>(dbytes), 0U, 0U, 0U};
             DataCopyPad(yGm_[runY + off], ub, cpout);
-            PipeBarrier<PIPE_ALL>();
+            SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+            WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
         }
         xRow = nxt;
         runX = xRow;
@@ -412,10 +423,12 @@ __aicore__ inline void PadV3Grad<T>::CopyConstant()
         DataCopyExtParams cpin{1U, cnt * static_cast<uint32_t>(dbytes), 0U, 0U, 0U};
         DataCopyPadExtParams<T> pad{};
         DataCopyPad(ub, xGm_[runX + off], cpin, pad);
-        PipeBarrier<PIPE_ALL>();
+        SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
         DataCopyExtParams cpout{1U, cnt * static_cast<uint32_t>(dbytes), 0U, 0U, 0U};
         DataCopyPad(yGm_[runY + off], ub, cpout);
-        PipeBarrier<PIPE_ALL>();
+        SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
     }
 }
 
@@ -473,32 +486,49 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
     LocalTensor<float> xfLoc = xfBuf_.Get<float>();
     __ubuf__ float* xfp = reinterpret_cast<__ubuf__ float*>(xfLoc.GetPhyAddr());
 
-    // 首块已在 LoadPaddings 中预取（或由本函数发起）；DMA 与 Duplicate 共用一个屏障
+    // 首块已在 LoadPaddings 中预取（或由本函数发起）；细粒度事件同步替代 PIPE_ALL 停顿
     if (!firstChunkReady) {
         const int32_t cnt0 = static_cast<int32_t>((xNumel < xChunk) ? xNumel : xChunk);
         DataCopyExtParams cpIn0{1U, static_cast<uint32_t>(cnt0 * dbytes), 0U, 0U, 0U};
         DataCopyPadExtParams<T> padIn0{};
         DataCopyPad(xb, xGm_[0], cpIn0, padIn0);
+        if constexpr (std::is_same<T, float>::value) {
+            SetFlag<HardEvent::MTE2_S>(EVENT_ID1);
+        } else {
+            SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        }
     }
-    PipeBarrier<PIPE_ALL>();
-    if constexpr (!std::is_same<T, float>::value) {
+    if constexpr (std::is_same<T, float>::value) {
+        WaitFlag<HardEvent::MTE2_S>(EVENT_ID1);
+        SetFlag<HardEvent::V_S>(EVENT_ID0);
+        WaitFlag<HardEvent::V_S>(EVENT_ID0);   // 等 Duplicate 清零完成
+    } else {
         // half/bf16 -> fp32 向量无损转换（1 条 Cast 指令替代逐元素标量解码）
         const int32_t cnt0 = static_cast<int32_t>((xNumel < xChunk) ? xNumel : xChunk);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
         Cast(xfLoc, xb, RoundMode::CAST_NONE, cnt0);
-        PipeBarrier<PIPE_ALL>();
+        SetFlag<HardEvent::V_S>(EVENT_ID0);
+        WaitFlag<HardEvent::V_S>(EVENT_ID0);
     }
 
     for (int64_t cs = 0; cs < xNumel; cs += xChunk) {
         const int64_t rem = xNumel - cs;
         const int32_t cnt = static_cast<int32_t>((rem < xChunk) ? rem : xChunk);
         if (cs > 0) {
+            SetFlag<HardEvent::S_MTE2>(EVENT_ID0);
+            WaitFlag<HardEvent::S_MTE2>(EVENT_ID0);
             DataCopyExtParams cpIn{1U, static_cast<uint32_t>(cnt * dbytes), 0U, 0U, 0U};
             DataCopyPadExtParams<T> pad{};
             DataCopyPad(xb, xGm_[cs], cpIn, pad);
-            PipeBarrier<PIPE_ALL>();
-            if constexpr (!std::is_same<T, float>::value) {
+            if constexpr (std::is_same<T, float>::value) {
+                SetFlag<HardEvent::MTE2_S>(EVENT_ID1);
+                WaitFlag<HardEvent::MTE2_S>(EVENT_ID1);
+            } else {
+                SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+                WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
                 Cast(xfLoc, xb, RoundMode::CAST_NONE, cnt);
-                PipeBarrier<PIPE_ALL>();
+                SetFlag<HardEvent::V_S>(EVENT_ID0);
+                WaitFlag<HardEvent::V_S>(EVENT_ID0);
             }
         }
         __ubuf__ T* xp = reinterpret_cast<__ubuf__ T*>(xb.GetPhyAddr());
@@ -559,9 +589,6 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
                 baseMinusTile = destBase - tileStart;
             }
         }
-        if (cs + xChunk < xNumel) {
-            PipeBarrier<PIPE_ALL>();  // 保证标量读完 xBuf 后再覆盖下一块
-        }
     }
 }
 
@@ -571,16 +598,19 @@ __aicore__ inline void PadV3Grad<T>::WriteTile(int64_t tileStart, int32_t tileLe
     LocalTensor<float> accLoc = accBuf_.Get<float>();
     if constexpr (std::is_same<T, float>::value) {
         // float：acc_ 本身就是 UB 中连续的 fp32 结果，直接整块 DMA 写出
-        PipeBarrier<PIPE_ALL>();  // 标量累加写入 UB 完成后再交给 MTE3
+        SetFlag<HardEvent::S_MTE3>(EVENT_ID0);
+        WaitFlag<HardEvent::S_MTE3>(EVENT_ID0);  // 标量累加写入 UB 完成后再交给 MTE3
         DataCopyExtParams cpOut{1U, static_cast<uint32_t>(static_cast<int64_t>(tileLen) * 4), 0U, 0U, 0U};
         DataCopyPad(yGm_[tileStart], accLoc, cpOut);
         return;
     } else {
         // half / bf16：向量 Cast 成目标类型后整块 DMA 写出（替代逐元素标量转换循环）
         LocalTensor<T> ob = xBuf_.Get<T>();
-        PipeBarrier<PIPE_ALL>();  // 标量累加写入 UB 完成后再交给向量单元
+        SetFlag<HardEvent::S_V>(EVENT_ID0);
+        WaitFlag<HardEvent::S_V>(EVENT_ID0);  // 标量累加写入 UB 完成后再交给向量单元
         Cast(ob, accLoc, RoundMode::CAST_NONE, tileLen);
-        PipeBarrier<PIPE_ALL>();  // Cast 完成后再交给 MTE3
+        SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
+        WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);  // Cast 完成后再交给 MTE3
         DataCopyExtParams cpOut{1U, static_cast<uint32_t>(static_cast<int64_t>(tileLen) * static_cast<int32_t>(sizeof(T))), 0U, 0U, 0U};
         DataCopyPad(yGm_[tileStart], ob, cpOut);
         return;
@@ -622,13 +652,13 @@ __aicore__ inline void PadV3Grad<T>::Process()
         const int64_t rem = t_->yNumel - tileStart;
         const int32_t tileLen = static_cast<int32_t>((rem < ACC_CAP) ? rem : ACC_CAP);
         if (mode == 1) {
-            ScatterTile<1>(tileStart, tileLen, first);
+            ScatterTile<1>(tileStart, tileLen, first && xPrefetched_);
         } else if (mode == 2) {
-            ScatterTile<2>(tileStart, tileLen, first);
+            ScatterTile<2>(tileStart, tileLen, first && xPrefetched_);
         } else if (mode == 3) {
-            ScatterTile<3>(tileStart, tileLen, first);
+            ScatterTile<3>(tileStart, tileLen, first && xPrefetched_);
         } else {
-            ScatterTile<4>(tileStart, tileLen, first);
+            ScatterTile<4>(tileStart, tileLen, first && xPrefetched_);
         }
         WriteTile(tileStart, tileLen);
         if (t + bnum < numTiles) {

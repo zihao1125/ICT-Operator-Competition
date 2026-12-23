@@ -99,15 +99,15 @@ git push
 | 3 | CTCLossV2 | 26.66 | Pass | `第三题/CTCLossV2_submit/`（= 线上 id `6b27f6f885ad43bbe0d79ca9`） |
 | 4 | LayerNormV3 | 33.57 | Pass | 线上最新为队友 `ltzrq1220` 提交（id `6b2b7771cab5116c9fcd06f7`，源码不可见）；归档通过版本 33.46 在 `第四题/LayerNormV3_submit/`，**不要动线上** |
 | 5 | MultilabelMarginLoss | 26.84 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v12/`，线上最新 id `6b2bfebfcab5116c9f1d1ca6`，ID 2156405，本账号张艺箫提交；v11 备份 `_submit_v11/`，v8 备份 `_submit_v8/`） |
-| 6 | PadV3Grad | 23.86 | Pass | `第六题/PadV3Grad_submit/`（= `work_v6/`，回滚重交 id `6b2bfe02cab5116c9f1b4eb1`，ID 2156353；同版本历史最高 23.91 = id `6b2bfae0cab5116c9f138eaf`；v5 备份 `_submit_v5/`，v3 备份 `_submit_v3/`；新候选 `work_v8` 细粒度事件待验证） |
+| 6 | PadV3Grad | 24.21 | Pass | `第六题/PadV3Grad_submit/`（= `work_v8/`，细粒度事件同步，id `6b2c0058cab5116c9f2112d9`；v6 备份 `_submit_v6/`，v5 备份 `_submit_v5/`，v3 备份 `_submit_v3/`） |
 | 7 | PReluGradUpdate | 54.59 | Pass | 队友提交，本工作区无源码，**不要动** |
 | 8 | QuantUpdateScatter | 47.69 | Pass | `第八题/QuantUpdateScatter_submit/`（= `work_v9/`，id `6b2bff35cab5116c9f1e4a24`；39.63 备份 `_submit_bak_3963/`；`work_v8` 为 V_MTE3 事件导致隐藏 TLE 的反例） |
 | 9 | StridedSliceGrad | 34.01 | Pass | `第九题/StridedSliceGrad_submit/`（线上 id 2155857） |
 | 10 | SyncBatchNormGatherStats | 41.64 | Pass | `第十题/SyncBatchNormGatherStats_submit/`（= `work_v4/`，id `6b2bfc8ecab5116c9f17c0e4`；旧版备份 `_submit_bak_3972/`） |
 
-- 团队加权总分 836.93，排名 413/1009（2026-12-24 01:10 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
-- **配额状态**：2026-12-24 周期已用约 13/50（含本账号张艺箫 3/50；重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
+- 团队加权总分 837.98，排名 414/1009（2026-12-24 01:15 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
+- **配额状态**：2026-12-24 周期已用约 14/50（含本账号张艺箫 3/50；重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
 - 提分方向：六道自有题（p1/p5/p6/p8/p9/p10）的可见用时距榜首约 3.4μs 的启动下限仍有 1~2 倍差距，主要靠减少串行 GM 往返（并行预取/突发读）、减少 `PipeBarrier<PIPE_ALL>`、缩小标量循环来提速；用户目标为冲前 60（约需 1458+ 分）。
-- 第八题经验：`SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)` 在 `ProcessFastPipelined` 路径上会导致隐藏用例 TLE，改用 `PipeBarrier<PIPE_ALL>` 即 50/50 通过；后续该题不轻易用 V_MTE3 事件。第六题 `work_v8` 已用细粒度事件（MTE2_S/MTE2_V/V_S/S_V/V_MTE3/S_MTE3）替换 PIPE_ALL，待线上验证。
+- 第八题经验：`SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)` 在 `ProcessFastPipelined` 路径上会导致隐藏用例 TLE，改用 `PipeBarrier<PIPE_ALL>` 即 50/50 通过；后续该题不轻易用 V_MTE3 事件。第六题 `work_v8` 用细粒度事件（MTE2_S/MTE2_V/V_S/S_V/V_MTE3/S_MTE3）替换 PIPE_ALL，线上 Pass 24.21。
 - 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71，**v12 合并屏障线上 Pass 26.84**；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。
-- 第 6 题 `work_v7`（首 tile `Duplicate` 提前到 `LoadPaddings` 并行 + 省一次 `PIPE_ALL`）线上 Pass 23.88，未超 23.91，已回滚重交 `work_v6`（23.86，波动）；`work_v7/` 留作反例存档，不要再提交该版本。
+- 第 6 题 `work_v7`（首 tile `Duplicate` 提前到 `LoadPaddings` 并行 + 省一次 `PIPE_ALL`）线上 Pass 23.88，未超 23.91 已回滚；`work_v7/` 留作反例存档，不要再提交该版本。现最高为 `work_v8`（24.21，细粒度事件）。

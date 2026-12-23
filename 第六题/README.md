@@ -4,10 +4,10 @@
 | :-- | :-- |
 | 算子 | PadV3Grad（PadV3 反向：constant / reflect / symmetric / edge / circular 模式） |
 | 状态 | ✅ Pass |
-| 分数 | 23.86（2026-12-24 01:00 北京时间回滚重交 `work_v6`；同版本历史最高 23.91） |
-| 线上提交 | `6b2bfe02cab5116c9f1b4eb1`（ID 2156353，v6 回滚重交，Pass，2026-12-23T16:59:46Z）；历史最高 `6b2bfae0cab5116c9f138eaf`（v6，Pass，2026-12-23T16:46Z，23.91） |
+| 分数 | **24.21**（2026-12-24 01:12 北京时间，`work_v8`） |
+| 线上提交 | `6b2c0058cab5116c9f2112d9`（v8，Pass，2026-12-23T17:11Z，24.21） |
 | 最终源码 | [`PadV3Grad_submit/`](PadV3Grad_submit/) |
-| 本地同步 | `PadV3Grad_submit/` = `work_v6/`（已与线上最佳对齐；v5 备份 `PadV3Grad_submit_v5/`，v3 备份 `PadV3Grad_submit_v3/`） |
+| 本地同步 | `PadV3Grad_submit/` = `work_v8/`（已与线上最佳对齐；v6 备份 `PadV3Grad_submit_v6/`，v5 备份 `PadV3Grad_submit_v5/`，v3 备份 `PadV3Grad_submit_v3/`） |
 | 提交包 | [`PadV3Grad_submit.zip`](PadV3Grad_submit.zip) |
 | 优化记录 | [`优化记录_v2.md`](优化记录_v2.md) |
 
@@ -25,6 +25,7 @@
   后续 `work_v3` 将 `ACC_CAP` 24576 → 8192 增加 tile 并行度，Pass 21.64；
   **v5（22.69）**：ScatterTile 清零改向量 `Duplicate`、float 直接整块 `DataCopyPad` 写出（去掉拷贝/转换循环）、`x` 首块在 LoadPaddings 中与 paddings 并行预取、合并屏障，可见用时 6.98/8.83/7.29/9.04/6.42 → **6.61/8.58/6.69/8.55/6.17**，分数 21.64 → **22.69**；
   **v6（线上，23.91）**：新增 `TBuf xfBuf_`（32KB），half/bf16 输入分块读入后用 `Cast(xfLoc, xb, RoundMode::CAST_NONE, cnt)` 向量无损转 fp32 再参与计算（`xChunk` 上限 8192），half/bf16 输出用 `Cast` 转回后 `DataCopyPad` 写出，消除标量 half/bf16 解码/编码热循环；可见用时 6.61/8.58/6.69/8.55/6.17 → **6.68/6.83/6.84/6.70/6.35**，分数 22.69 → **23.91**；
+  **v8（线上，24.21）**：把 `PIPE_ALL` 全部换成细粒度事件同步——`LoadPaddings` 用 `MTE2_S` 等 paddings（x 首块另发 `MTE2_V` / `MTE2_S`），`ScatterTile` 用 `MTE2_V→Cast→V_S`、chunk 间用 `S_MTE2`，`WriteTile` 用 `S_V→Cast→V_MTE3`（float 用 `S_MTE3`）；`Duplicate(acc,0)` 与 x 首块 DMA 并行；constant 模式 flush 用 `MTE2_MTE3`/`MTE3_MTE2` 事件替代 `PIPE_ALL`；仅多 tile 复用缓冲时保留 1 个 `PIPE_ALL`。可见用时 6.634/6.720/6.624/6.534/6.044 → **6.473/6.520/6.427/6.380/5.933**，分数 23.86/23.91 → **24.21**。
   **v7（未采纳，已回滚）**：在 v6 基础上把首 tile 的 `Duplicate` 提前到 `LoadPaddings` 与 x/paddings 预取并行、首 tile 省掉一次 `PIPE_ALL`；线上 Pass **23.88**（ID 2156304，用时 6.647/6.797/6.597/6.477/6.173），低于 23.91 → 重交 `PadV3Grad_submit`（= `work_v6/`）回滚，回滚后 Pass **23.86**（ID 2156353，用时 6.634/6.720/6.624/6.534/6.044；分数受各题最佳用时基准更新影响有小幅波动）。源码保留在 `work_v7/` 作反例存档。
 - **离线验证**：`verify/sim_v2.py` 镜像 v2 逻辑，1548 组随机 + 定例对拍 0 失配且与 v1 逐位一致；
   `verify/tmp/test_half.cpp` 验证 fp16 快速转换与标准解码在全部 65536 个输入上一致。
@@ -33,11 +34,12 @@
 
 | 路径 | 说明 |
 | :-- | :-- |
-| `PadV3Grad_submit/` | 提交快照（对应 `work_v6`，与线上一致，23.91） |
-| `PadV3Grad_submit_v5/` | v5 备份（22.69，回滚点） |
+| `PadV3Grad_submit/` | 提交快照（对应 `work_v8`，与线上一致，24.21） |
+| `PadV3Grad_submit_v6/` | v6 备份（23.86/23.91 回滚点） |
+| `PadV3Grad_submit_v5/` | v5 备份（22.69） |
 | `PadV3Grad_submit_v3/` | v3 备份（21.64） |
 | `PadV3Grad_submit_v1/` | v1 备份（19.23） |
-| `work_v2/` ~ `work_v7/` | 优化实验副本（`work_v6` 与当前 submit 相同；v5 预取+屏障合并，v6 向量 Cast half/bf16 输入输出，v7 首 tile 屏障合并未提分已回滚） |
+| `work_v2/` ~ `work_v8/` | 优化实验副本（`work_v8` 与当前 submit 相同；v5 预取+屏障合并，v6 向量 Cast half/bf16 输入输出，v7 首 tile 屏障合并未提分已回滚，v8 细粒度事件同步） |
 | `work_v6_merged_barrier/` | 另一会话提交的合并屏障候选归档（基于 v5，未含 v6 向量 Cast） |
 | `优化记录_v2.md` | v2 改动、验证、踩坑与计时对比 |
 | `ref/` | 官方 PadV3Grad 参考实现（aclnn / op_api / op_host） |
