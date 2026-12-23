@@ -90,7 +90,7 @@ inline void SetKernelMode(KernelMode) {}
 
 enum RoundMode { CAST_NONE = 0, CAST_RINT = 1, CAST_ROUND = 2 };
 enum pipe_t { PIPE_S = 0, PIPE_V = 1, PIPE_M = 2, PIPE_MTE1 = 3, PIPE_MTE2 = 4, PIPE_MTE3 = 5, PIPE_ALL = 6 };
-enum class HardEvent { MTE2_V, V_MTE2, MTE2_S, S_MTE2, V_S, S_V, MTE3_V, V_MTE3, MTE2_MTE3, MTE3_MTE2 };
+enum class HardEvent { MTE2_V, V_MTE2, MTE2_S, S_MTE2, V_S, S_V, MTE3_V, V_MTE3, MTE2_MTE3, MTE3_MTE2, S_MTE3, MTE3_S };
 enum TEventID { EVENT_ID0 = 0, EVENT_ID1 = 1, EVENT_ID2 = 2, EVENT_ID3 = 3 };
 
 template <pipe_t P> __aicore__ inline void PipeBarrier() {}

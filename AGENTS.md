@@ -90,7 +90,7 @@ git push
 6. **同步到仓库**：每轮最优版本与回滚结果都要写进对应 `README.md` 并 `git commit && git push`，
    本地 `submit/` 与线上最高分版本保持一致（同步关系见 §4；第 4 题线上最新源码不可见、第 7 题无源码，不要对这两题提交；第 2/3 题源码已归档）。
 
-### 当前最高分基线（2026-12-23 19:02 北京时间记录，回滚目标）
+### 当前最高分基线（2026-12-24 01:10 北京时间记录，回滚目标）
 
 | 题 | 算子 | 最高分 | 状态 | 最高分版本位置 |
 | :-: | :--- | :---: | :--: | :--- |
@@ -98,14 +98,15 @@ git push
 | 2 | ConfusionTransposeD | 38.41 | Pass | `第二题/ConfusionTransposeD_submit/`（= 线上 id `6b27f11a85ad43bbe0c74007`） |
 | 3 | CTCLossV2 | 26.68 | Pass | `第三题/CTCLossV2_submit/`（= 线上 id `6b27f6f885ad43bbe0d79ca9`） |
 | 4 | LayerNormV3 | 33.57 | Pass | 线上最新为队友 `ltzrq1220` 提交（id `6b2b7771cab5116c9fcd06f7`，源码不可见）；归档通过版本 33.46 在 `第四题/LayerNormV3_submit/`，**不要动线上** |
-| 5 | MultilabelMarginLoss | 26.71 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v11/`，id `6b2bf425cab5116c9f0282b3`；v8 备份 `_submit_v8/`） |
+| 5 | MultilabelMarginLoss | 26.84 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v11/`，线上最新 id `6b2bfebfcab5116c9f1d1ca6`，队友复提；v8 备份 `_submit_v8/`） |
 | 6 | PadV3Grad | 23.91 | Pass | `第六题/PadV3Grad_submit/`（= `work_v6/`，id `6b2bfae0cab5116c9f138eaf`；v5 备份 `_submit_v5/`，v3 备份 `_submit_v3/`） |
 | 7 | PReluGradUpdate | 54.60 | Pass | 队友提交，本工作区无源码，**不要动** |
-| 8 | QuantUpdateScatter | 38.62 | Pass | `第八题/QuantUpdateScatter_submit/` |
+| 8 | QuantUpdateScatter | 47.69 | Pass | `第八题/QuantUpdateScatter_submit/`（= `work_v9/`，id `6b2bff35cab5116c9f1e4a24`；39.63 备份 `_submit_bak_3963/`；`work_v8` 为 V_MTE3 事件导致隐藏 TLE 的反例） |
 | 9 | StridedSliceGrad | 34.21 | Pass | `第九题/StridedSliceGrad_submit/` |
 | 10 | SyncBatchNormGatherStats | 41.64 | Pass | `第十题/SyncBatchNormGatherStats_submit/`（= `work_v4/`，id `6b2bfc8ecab5116c9f17c0e4`；旧版备份 `_submit_bak_3972/`） |
 
-- 团队加权总分 827.07，排名 426/1009（2026-12-24 00:58 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
-- **配额状态**：2026-12-24 周期已用 10/50（重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
-- 提分方向：六道自有题（p1/p5/p6/p8/p9/p10）的可见用时距榜首约 3.4μs 的启动下限仍有 1~2 倍差距，主要靠减少串行 GM 往返（并行预取/突发读）、减少 `PipeBarrier<PIPE_ALL>`、缩小标量循环来提速；用户目标为冲前 60（约需 1400+ 分）。
+- 团队加权总分 836.93，排名 413/1009（2026-12-24 01:10 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
+- **配额状态**：2026-12-24 周期已用 13/50（重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
+- 提分方向：六道自有题（p1/p5/p6/p8/p9/p10）的可见用时距榜首约 3.4μs 的启动下限仍有 1~2 倍差距，主要靠减少串行 GM 往返（并行预取/突发读）、减少 `PipeBarrier<PIPE_ALL>`、缩小标量循环来提速；用户目标为冲前 60（约需 1458+ 分）。
+- 第八题经验：`SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)` 在 `ProcessFastPipelined` 路径上会导致隐藏用例 TLE，改用 `PipeBarrier<PIPE_ALL>` 即 50/50 通过；后续该题不轻易用 V_MTE3 事件。第六题 `work_v8` 已用细粒度事件（MTE2_S/MTE2_V/V_S/S_V/V_MTE3/S_MTE3）替换 PIPE_ALL，待线上验证。
 - 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。

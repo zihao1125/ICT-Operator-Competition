@@ -47,6 +47,7 @@ private:
     __aicore__ inline void LoadScales(int64_t elemOff, int32_t cnt);
     __aicore__ inline void LoadZeroPoints(int64_t elemOff, int32_t cnt);
     __aicore__ inline void ProcessFast();
+    __aicore__ inline void ProcessFastPipelined();
     __aicore__ inline void LoadAndQuant(int64_t srcOff, int64_t cnt64);
     __aicore__ inline void StoreOut(int64_t dstOff, int64_t ubOff, int64_t cnt64);
     __aicore__ inline void QuantizeStore(int64_t srcOff, int64_t dstOff, int32_t cnt);
@@ -521,6 +522,256 @@ __aicore__ inline void QuantUpdateScatter<T>::ProcessFast()
 }
 
 template <typename T>
+__aicore__ inline void QuantUpdateScatter<T>::ProcessFastPipelined()
+{
+    const int64_t L = L_;
+    const int64_t inner = inner_;
+    const int64_t K = K_;
+    const int64_t O = O_;
+    const int64_t varAx = varAx_;
+    const int64_t pEff = pEff_;
+    const int64_t total = t_->varNumel;
+    const int64_t updDtypeBytes = static_cast<int64_t>(sizeof(T));
+
+    const int64_t rowsPerP = O * K;
+    const int64_t activeRows = pEff * rowsPerP;
+    int64_t need = activeRows * inner;
+    if (need > static_cast<int64_t>(TE)) {
+        need = static_cast<int64_t>(TE);
+    }
+    if (need < L) {
+        need = L;
+    }
+    int64_t rowsPerBatch = static_cast<int64_t>(TE) / inner;
+    if (rowsPerBatch > 256) {
+        rowsPerBatch = 256;
+    }
+    if (rowsPerBatch < 1) {
+        rowsPerBatch = 1;
+    }
+    int64_t g0 = activeRows;
+    if (g0 > rowsPerBatch) {
+        g0 = rowsPerBatch;
+    }
+
+    LocalTensor<float> sc = scBuf_.Get<float>();
+    LocalTensor<float> sp = spBuf_.Get<float>();
+    LocalTensor<T> raw = rawBuf_.Get<T>();
+    LocalTensor<int8_t> vbuf = varBuf_[0].Get<int8_t>();
+
+    // ---------- 1) 并行预取：var / scale / zp / 首批量 updates 一次突发 + 首个索引 ----------
+    {
+        DataCopyExtParams cpV{1U, static_cast<uint32_t>(total), 0U, 0U, 0U};
+        DataCopyPadExtParams<int8_t> padV{};
+        DataCopyPad(vbuf, varGm_[0], cpV, padV);
+    }
+    if (scaleDtype_ == 0) {
+        DataCopyExtParams cpS{1U, static_cast<uint32_t>(L) * 4U, 0U, 0U, 0U};
+        DataCopyPadExtParams<float> padS{};
+        DataCopyPad(sc, scGmF_[0], cpS, padS);
+    } else if (scaleDtype_ == 1) {
+        DataCopyExtParams cpS{1U, static_cast<uint32_t>(L) * 2U, 0U, 0U, 0U};
+        DataCopyPadExtParams<bfloat16_t> padS{};
+        DataCopyPad(f32A_.Get<bfloat16_t>(), scGmBf_[0], cpS, padS);
+    } else if (scaleDtype_ == 2) {
+        DataCopyExtParams cpS{1U, static_cast<uint32_t>(L) * 2U, 0U, 0U, 0U};
+        DataCopyPadExtParams<half> padS{};
+        DataCopyPad(f32A_.Get<half>(), scGmH_[0], cpS, padS);
+    } else {
+        DataCopyExtParams cpS{1U, static_cast<uint32_t>(L) * 4U, 0U, 0U, 0U};
+        DataCopyPadExtParams<int32_t> padS{};
+        DataCopyPad(f32A_.Get<int32_t>(), scGmI_[0], cpS, padS);
+    }
+    if (hasZp_) {
+        if (zpDtype_ == 0) {
+            DataCopyExtParams cpZ{1U, static_cast<uint32_t>(L) * 4U, 0U, 0U, 0U};
+            DataCopyPadExtParams<int32_t> padZ{};
+            DataCopyPad(f32B_.Get<int32_t>(), zpGmI_[0], cpZ, padZ);
+        } else if (zpDtype_ == 1) {
+            DataCopyExtParams cpZ{1U, static_cast<uint32_t>(L) * 2U, 0U, 0U, 0U};
+            DataCopyPadExtParams<bfloat16_t> padZ{};
+            DataCopyPad(f32B_.Get<bfloat16_t>(), zpGmBf_[0], cpZ, padZ);
+        } else if (zpDtype_ == 2) {
+            DataCopyExtParams cpZ{1U, static_cast<uint32_t>(L) * 4U, 0U, 0U, 0U};
+            DataCopyPadExtParams<float> padZ{};
+            DataCopyPad(sp, zpGmF_[0], cpZ, padZ);
+        } else {
+            DataCopyExtParams cpZ{1U, static_cast<uint32_t>(L) * 2U, 0U, 0U, 0U};
+            DataCopyPadExtParams<half> padZ{};
+            DataCopyPad(f32B_.Get<half>(), zpGmH_[0], cpZ, padZ);
+        }
+    }
+    {
+        DataCopyExtParams cpU{1U, static_cast<uint32_t>(g0 * inner * updDtypeBytes), 0U, 0U, 0U};
+        DataCopyPadExtParams<T> padU{};
+        DataCopyPad(raw, updGm_[0], cpU, padU);
+    }
+    const int64_t firstIdx = LoadIndex(0);
+    PipeBarrier<PIPE_ALL>();
+
+    // ---------- 2) var -> var_out 写出：MTE3 异步，与后续向量计算重叠 ----------
+    {
+        DataCopyExtParams cpO{1U, static_cast<uint32_t>(total), 0U, 0U, 0U};
+        DataCopyPad(outGm_[0], vbuf, cpO);
+    }
+
+    // ---------- 3) scale / zp 转 fp32 并周期铺满 ----------
+    if (scaleDtype_ == 1) {
+        Cast(sc, f32A_.Get<bfloat16_t>(), RoundMode::CAST_NONE, static_cast<int32_t>(L));
+        PipeBarrier<PIPE_V>();
+    } else if (scaleDtype_ == 2) {
+        Cast(sc, f32A_.Get<half>(), RoundMode::CAST_NONE, static_cast<int32_t>(L));
+        PipeBarrier<PIPE_V>();
+    } else if (scaleDtype_ == 3) {
+        Cast(sc, f32A_.Get<int32_t>(), RoundMode::CAST_RINT, static_cast<int32_t>(L));
+        PipeBarrier<PIPE_V>();
+    }
+    if (hasZp_) {
+        if (zpDtype_ == 0) {
+            Cast(sp, f32B_.Get<int32_t>(), RoundMode::CAST_RINT, static_cast<int32_t>(L));
+            PipeBarrier<PIPE_V>();
+        } else if (zpDtype_ == 1) {
+            Cast(sp, f32B_.Get<bfloat16_t>(), RoundMode::CAST_NONE, static_cast<int32_t>(L));
+            PipeBarrier<PIPE_V>();
+        } else if (zpDtype_ == 3) {
+            Cast(sp, f32B_.Get<half>(), RoundMode::CAST_NONE, static_cast<int32_t>(L));
+            PipeBarrier<PIPE_V>();
+        }
+    }
+    if ((L & 7) == 0) {
+        for (int64_t off = L; off < need;) {
+            int64_t nn = need - off;
+            if (nn > off) {
+                nn = off;
+            }
+            Muls(sc[off], sc[0], 1.0f, static_cast<int32_t>(nn));
+            PipeBarrier<PIPE_V>();
+            off += nn;
+        }
+        if (hasZp_) {
+            for (int64_t off = L; off < need;) {
+                int64_t nn = need - off;
+                if (nn > off) {
+                    nn = off;
+                }
+                Muls(sp[off], sp[0], 1.0f, static_cast<int32_t>(nn));
+                PipeBarrier<PIPE_V>();
+                off += nn;
+            }
+        }
+    } else {
+        __ubuf__ float* scp = reinterpret_cast<__ubuf__ float*>(sc.GetPhyAddr());
+        for (int64_t i = L; i < need; ++i) {
+            scp[i] = scp[i - L];
+        }
+        if (hasZp_) {
+            __ubuf__ float* spp = reinterpret_cast<__ubuf__ float*>(sp.GetPhyAddr());
+            for (int64_t i = L; i < need; ++i) {
+                spp[i] = spp[i - L];
+            }
+        }
+        PipeBarrier<PIPE_ALL>();
+    }
+
+    // ---------- 4) 分批量化 + 合并写回 ----------
+    LocalTensor<float> a = f32A_.Get<float>();
+    LocalTensor<float> b = f32B_.Get<float>();
+    LocalTensor<int16_t> i16 = i16Buf_.Get<int16_t>();
+    LocalTensor<half> hb = halfBuf_.Get<half>();
+    LocalTensor<int8_t> out = outBuf_.Get<int8_t>();
+    int64_t curP = -1;
+    int64_t curIdx = 0;
+    int64_t p = 0;
+    int64_t j = 0;
+    int64_t k = 0;
+    int64_t r0 = 0;
+    while (r0 < activeRows) {
+        int64_t g = activeRows - r0;
+        if (g > rowsPerBatch) {
+            g = rowsPerBatch;
+        }
+        const int32_t cnt = static_cast<int32_t>(g * inner);
+        if (r0 > 0) {
+            DataCopyExtParams cpIn{1U, static_cast<uint32_t>(cnt) * static_cast<uint32_t>(updDtypeBytes), 0U, 0U, 0U};
+            DataCopyPadExtParams<T> pad{};
+            DataCopyPad(raw, updGm_[r0 * inner], cpIn, pad);
+            PipeBarrier<PIPE_ALL>();
+        }
+        Cast(a, raw, RoundMode::CAST_NONE, cnt);
+        PipeBarrier<PIPE_V>();
+        if (recip_) {
+            Mul(b, a, sc, cnt);
+        } else {
+            Div(b, a, sc, cnt);
+        }
+        PipeBarrier<PIPE_V>();
+        if (hasZp_) {
+            Add(b, b, sp, cnt);
+            PipeBarrier<PIPE_V>();
+        }
+        Mins(b, b, 127.0f, cnt);
+        PipeBarrier<PIPE_V>();
+        Maxs(b, b, -128.0f, cnt);
+        PipeBarrier<PIPE_V>();
+        Cast(i16, b, RoundMode::CAST_RINT, cnt);
+        PipeBarrier<PIPE_V>();
+        Cast(hb, i16, RoundMode::CAST_RINT, cnt);
+        PipeBarrier<PIPE_V>();
+        Cast(out, hb, RoundMode::CAST_RINT, cnt);
+        PipeBarrier<PIPE_ALL>();
+
+        bool open = false;
+        int64_t segUb = 0;
+        int64_t segDst = 0;
+        int64_t segLen = 0;
+        for (int64_t i = 0; i < g; ++i) {
+            if (p != curP) {
+                curP = p;
+                curIdx = (p == 0) ? firstIdx : LoadIndex(p);
+            }
+            const int64_t dax = curIdx + k;
+            const int64_t rowUb = i * inner;
+            if (dax < 0 || dax >= varAx) {
+                if (open) {
+                    StoreOut(segDst, segUb, segLen);
+                    open = false;
+                }
+            } else {
+                const int64_t dstOff = ((p * O + j) * varAx + dax) * inner;
+                if (open && dstOff == segDst + segLen && rowUb == segUb + segLen) {
+                    segLen += inner;
+                } else {
+                    if (open) {
+                        StoreOut(segDst, segUb, segLen);
+                    }
+                    open = true;
+                    segUb = rowUb;
+                    segDst = dstOff;
+                    segLen = inner;
+                }
+            }
+            k += 1;
+            if (k >= K) {
+                k = 0;
+                j += 1;
+                if (j >= O) {
+                    j = 0;
+                    p += 1;
+                }
+            }
+        }
+        if (open) {
+            StoreOut(segDst, segUb, segLen);
+        }
+        r0 += g;
+        if (r0 < activeRows) {
+            PipeBarrier<PIPE_ALL>();  // 等本批 MTE3 读完 outBuf_ 再进入下一批
+        }
+    }
+    PipeBarrier<PIPE_ALL>();
+}
+
+template <typename T>
 __aicore__ inline void QuantUpdateScatter<T>::QuantizeStore(int64_t srcOff, int64_t dstOff, int32_t cnt)
 {
     LocalTensor<T> updRaw = rawBuf_.Get<T>();
@@ -585,6 +836,16 @@ __aicore__ inline void QuantUpdateScatter<T>::Process()
     hasZp_ = (t_->hasZp != 0);
     recip_ = (t_->reciprocal != 0);
     idxIs64_ = (t_->idxIs64 != 0);
+    // 并行预取快路径：所有独立 GM 输入一次突发读取，var 写出与向量计算重叠
+    const bool pipeOk = (updNumel_ > 0) && (pEff_ > 0) && (L_ > 0) && (L_ <= static_cast<int64_t>(TE))
+                        && (inner_ > 0) && (inner_ <= static_cast<int64_t>(TE)) && ((inner_ % L_) == 0)
+                        && ((inner_ % 32) == 0) && (K_ > 0) && (O_ > 0) && (varAx_ > 0)
+                        && (t_->varNumel > 0) && (t_->varNumel <= static_cast<int64_t>(VAR_TILE));
+    if (pipeOk) {
+        ProcessFastPipelined();
+        return;
+    }
+
     CopyVarToOut();
 
     if (updNumel_ <= 0 || pEff_ <= 0) {

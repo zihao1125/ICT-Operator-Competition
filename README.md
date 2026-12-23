@@ -9,24 +9,20 @@
 
 ## 成绩快照
 
-> 以下为 2026-12-24 01:07（北京时间）记录的线上状态，不是最终榜单。加权总分 **820.81**，排名 427 / 1009（分数会随各题最佳用时更新而小幅波动）。
+> 以下为 2026-12-24 01:10（北京时间）记录的线上状态，不是最终榜单。加权总分 **836.93**，排名 413 / 1009（分数会随各题最佳用时更新而小幅波动）。
 
 | 题号 | 算子 | 状态 | 分数 | 本仓源码目录 |
 | :--: | :--- | :--: | :---: | :--- |
-| 1 | ConcatD | ✅ Pass | 46.90 | [`第一题/`](第一题/README.md) |
+| 1 | ConcatD | ✅ Pass | 46.90（最高 49.01，波动） | [`第一题/`](第一题/README.md)（`work_v1` Pass 47.69 未提分已回滚） |
 | 2 | ConfusionTransposeD | ✅ Pass | 38.41 | [`第二题/`](第二题/README.md)（归档通过版本 #2091098，与线上最新一致） |
 | 3 | CTCLossV2 | ✅ Pass | 26.66 | [`第三题/`](第三题/README.md)（归档通过版本 #2091520，与线上最新一致） |
 | 4 | LayerNormV3 | ✅ Pass | 33.57 | [`第四题/`](第四题/README.md)（线上最新 33.57 由队友 ltzrq1220 提交；归档通过版本 #2098454 为 33.46） |
 | 5 | MultilabelMarginLoss | ✅ Pass | 26.84 | [`第五题/`](第五题/README.md)（`work_v12` 合并屏障；v11 备份在 `MultilabelMarginLoss_submit_v11/`） |
-| 6 | PadV3Grad | ✅ Pass | 23.86 | [`第六题/`](第六题/README.md)（`work_v6` 向量 Cast half/bf16 回滚重交；`work_v7` 未提分已回滚，同版本历史最高 23.91） |
+| 6 | PadV3Grad | ✅ Pass | 23.86 | [`第六题/`](第六题/README.md)（`work_v6` 向量 Cast half/bf16；`work_v7` 合并屏障未提分已回滚，同版本历史最高 23.91；新候选 `work_v8` 细粒度事件同步） |
 | 7 | PReluGradUpdate | ✅ Pass | 54.59 | 队友提交，本工作区无源码 |
-| 8 | QuantUpdateScatter | ✅ Pass | 39.63 | [`第八题/`](第八题/README.md) |
+| 8 | QuantUpdateScatter | ✅ Pass | 47.69 | [`第八题/`](第八题/README.md)（`work_v9` 并行预取流水，V_MTE3 事件改 PIPE_ALL） |
 | 9 | StridedSliceGrad | ✅ Pass | 34.01 | [`第九题/`](第九题/README.md) |
 | 10 | SyncBatchNormGatherStats | ✅ Pass | 41.64 | [`第十题/`](第十题/README.md)（`work_v4` DMA/输出提前写） |
-
-说明：平台按「每题取最新一次提交」计分；第 2/3/4/7 题由队友提交，**不要动**（第 2/3 题源码已归档且与线上最新一致；第 4 题线上最新源码不可见；第 7 题无源码）。第 4 题线上最新为队友 `ltzrq1220` 于 2026-12-23T07:25:37Z 提交的 Pass 33.57（id `6b2b7771cab5116c9fcd06f7`，可见用时 6.373/6.294/9.097/6.274/9.280 μs）；本仓库已归档队友提供的通过版本 [LayerNormV3 #2098454](第四题/results/2098454.md)（2026-12-21，33.46，源码在 `第四题/LayerNormV3_submit/`）、原 WA 工程 [`work_wa_53d4e14/`](第四题/work_wa_53d4e14/) 与 `work_p4*` 诊断版本，本次归档未重新提交评测。第 5、6 题的本地 `submit/` 已分别与线上最佳 `work_v12`（26.84，id `6b2bfebfcab5116c9f1d1ca6`）、`work_v6` 回滚重交（23.86，id `6b2bfe02cab5116c9f1b4eb1`）对齐。
-
-2026-12-24 01:03（北京时间）本轮提交记录：第 5 题 `work_v12`（把 mean/sum 的标量 y 写回并入最后一批 `BatchCopyOut`，合并一次屏障）Pass **26.84**（ID 2156405，可见用时 6.15/5.85/7.43/6.74/8.30 μs），高于 26.71 → 已同步 `MultilabelMarginLoss_submit/`、`.zip` 与文档；第 6 题 `work_v7`（首 tile `Duplicate` 提前到 `LoadPaddings` 并行、省一次 `PIPE_ALL`）Pass **23.88**（ID 2156304，用时 6.647/6.797/6.597/6.477/6.173 μs），未超过 23.91 → 按规则重交 `PadV3Grad_submit`（= `work_v6/`）回滚，回滚后 Pass **23.86**（ID 2156353，用时 6.634/6.720/6.624/6.534/6.044 μs，分数随各题最佳用时基准更新有细微波动）；`work_v7/` 留作反例存档，`submit/` 仍为 `work_v6/`。
 
 ## 目录约定
 
@@ -100,7 +96,11 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
   - 第 6 题 `work_v6` Pass，23.91（原 22.69，可见用时 6.61/8.58/6.69/8.55/6.17 → 6.68/6.83/6.84/6.70/6.35），已同步 submit/zip。
   - 第 10 题 `work_v4` Pass，41.64（原 39.72，可见用时 6.13/5.85/5.78/6.00/5.93 → 5.98/5.71/5.67/5.60/5.69）：输入 DMA 与标量系数计算重叠、3 个输出提前写回与 newVar Dekker 链重叠、Cast 成组；已同步 submit/zip。
   - 第 1 题 `work_v1`（手动双缓冲 MTE2_MTE3/MTE3_MTE2 事件流水 + 寻址缓存，离线 9248 例对拍通过）已离线备好待提交。
-  - 当日配额已用 10/50，加权总分 827.07，排名约 426/1009；目标冲击前 60（前 50 门槛约 1452 分）。
+  - 第 1 题 `work_v1` 提交 Pass 47.69（低于最高 49.01，可见用时 4.51/4.60/5.11/4.93/4.58 反而略慢），已立即重交 `ConcatD_submit/` 回滚；同版本波动当前线上 46.9（submit 仍为最高分代码）。
+  - 第 8 题 `work_v9` Pass **47.69**（原 39.63，可见用时 5.74/6.05/6.21/5.80/6.68 → 4.957/5.187/5.370/5.147/5.703，50/50 通过），已同步 submit/zip/README；结论：`work_v8` TLE 根因是 `SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)`（该路径改回 `PipeBarrier<PIPE_ALL>` 即通过）。
+  - 第 6 题 `work_v8`（细粒度事件同步：MTE2_S / MTE2_V / V_S / S_V / V_MTE3 / S_MTE3 替换全部 PIPE_ALL，Duplicate 与首块 DMA 重叠）已离线语法通过，待提交验证（`work_v7` 为另一会话的合并屏障候选，线上未提分已回滚）。
+  - 第 9 题 `work_v3` WA 详情：仅可见 tc2 失败（precision_ratio 0.90625，其余 Pass），时间 5.57/6.62 明显快于 submit（6.26/7.44）；改动为规格张量并行 DMA 预取 + 去 ZeroOutput 末尾屏障 + CopyRange 单缓冲，根因待定位，下一步做仅保留规格 DMA 预取的窄改动版 `work_v5`。
+  - 当日配额已用 13/50，加权总分 836.93，排名 413/1009；目标冲击前 60（前 50 门槛约 1457.74 分）。
 
 ## 版权与参考
 
