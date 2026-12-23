@@ -190,7 +190,7 @@ private:
     __aicore__ inline float RowLoss(int32_t c, int32_t k, __ubuf__ uint8_t* xRow, __ubuf__ int32_t* tRow,
                                     __ubuf__ int32_t* outRow);
     __aicore__ inline void BatchCopyIn(int64_t r0, int32_t xCnt, int32_t tCnt);
-    __aicore__ inline void BatchCopyOut(int64_t r0, int32_t oCnt, int32_t yCnt);
+    __aicore__ inline void BatchCopyOut(int64_t r0, int32_t oCnt, int32_t yCnt, int64_t yOff);
 
     TPipe pipe_;
     TBuf<TPosition::VECCALC> keyBuf_;   // C * float (x 行，排序 key)
@@ -312,16 +312,16 @@ __aicore__ inline void MultilabelMarginLoss<T>::BatchCopyIn(int64_t r0, int32_t 
 }
 
 template <typename T>
-__aicore__ inline void MultilabelMarginLoss<T>::BatchCopyOut(int64_t r0, int32_t oCnt, int32_t yCnt)
+__aicore__ inline void MultilabelMarginLoss<T>::BatchCopyOut(int64_t r0, int32_t oCnt, int32_t yCnt, int64_t yOff)
 {
     PipeBarrier<PIPE_ALL>();
     LocalTensor<int32_t> oLoc = oBatch_.Get<int32_t>();
     DataCopyExtParams cpo{1U, static_cast<uint32_t>(static_cast<int64_t>(oCnt) * 4U), 0U, 0U, 0U};
     DataCopyPad(iGm_[r0 * C_], oLoc, cpo);
-    if (red_ == 0 && yCnt > 0) {
+    if (yCnt > 0) {
         LocalTensor<T> yLoc = yBatch_.Get<T>();
         DataCopyExtParams cpy{1U, static_cast<uint32_t>(static_cast<int64_t>(yCnt) * dbytes_), 0U, 0U, 0U};
-        DataCopyPad(yGm_[r0], yLoc, cpy);
+        DataCopyPad(yGm_[yOff], yLoc, cpy);
     }
     // 末次屏障由下一次 BatchCopyIn 的屏障（或核退出）统一完成，省一次串行等待
 }
@@ -473,21 +473,23 @@ __aicore__ inline void MultilabelMarginLoss<T>::Process()
                 KahanAdd(totalSum, totalComp, loss);
             }
         }
-        BatchCopyOut(r0, rows * c, (red_ == 0) ? rows : 0);
-    }
-    if ((red_ == 1 || red_ == 2) && blk == 0) {
-        const float v = (red_ == 1) ? (totalSum / static_cast<float>(N_)) : totalSum;
-        LocalTensor<T> cb = yBatch_.Get<T>();
-        if (dt_ == 1) {
-            reinterpret_cast<__ubuf__ float*>(yb_)[0] = v;
-        } else if (dt_ == 2) {
-            reinterpret_cast<__ubuf__ uint16_t*>(yb_)[0] = FloatToBf16Bits(v);
-        } else {
-            reinterpret_cast<__ubuf__ uint16_t*>(yb_)[0] = FloatToHalfBits(v);
+        // mean/sum 的标量 y 在最后一批的 BatchCopyOut 里与 is_target 共用一个屏障写出，
+        // 省掉循环结束后单独的一次 PIPE_ALL + DMA
+        int32_t yCnt = (red_ == 0) ? rows : 0;
+        int64_t yOff = r0;
+        if (red_ != 0 && blk == 0 && r0 + rows >= rowEnd) {
+            const float v = (red_ == 1) ? (totalSum / static_cast<float>(N_)) : totalSum;
+            if (dt_ == 1) {
+                reinterpret_cast<__ubuf__ float*>(yb_)[0] = v;
+            } else if (dt_ == 2) {
+                reinterpret_cast<__ubuf__ uint16_t*>(yb_)[0] = FloatToBf16Bits(v);
+            } else {
+                reinterpret_cast<__ubuf__ uint16_t*>(yb_)[0] = FloatToHalfBits(v);
+            }
+            yCnt = 1;
+            yOff = 0;
         }
-        PipeBarrier<PIPE_ALL>();
-        DataCopyExtParams cp{1U, static_cast<uint32_t>(dbytes_), 0U, 0U, 0U};
-        DataCopyPad(yGm_[0], cb, cp);
+        BatchCopyOut(r0, rows * c, yCnt, yOff);
     }
 }
 
