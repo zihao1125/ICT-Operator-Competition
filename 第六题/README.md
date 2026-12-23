@@ -4,10 +4,10 @@
 | :-- | :-- |
 | 算子 | PadV3Grad（PadV3 反向：constant / reflect / symmetric / edge / circular 模式） |
 | 状态 | ✅ Pass |
-| 分数 | 22.69（2026-12-24 00:12 北京时间，`work_v5`） |
-| 线上提交 | `6b2bf32ecab5116c9fffc661`（v5，Pass，2026-12-23T16:12Z） |
+| 分数 | 23.91（2026-12-24 00:48 北京时间，`work_v6`） |
+| 线上提交 | `6b2bfae0cab5116c9f138eaf`（v6，Pass，2026-12-23T16:46Z） |
 | 最终源码 | [`PadV3Grad_submit/`](PadV3Grad_submit/) |
-| 本地同步 | `PadV3Grad_submit/` = `work_v5/`（已与线上最佳对齐；v3 备份在 `PadV3Grad_submit_v3/`） |
+| 本地同步 | `PadV3Grad_submit/` = `work_v6/`（已与线上最佳对齐；v5 备份 `PadV3Grad_submit_v5/`，v3 备份 `PadV3Grad_submit_v3/`） |
 | 提交包 | [`PadV3Grad_submit.zip`](PadV3Grad_submit.zip) |
 | 优化记录 | [`优化记录_v2.md`](优化记录_v2.md) |
 
@@ -23,7 +23,8 @@
   - 多核：按 y 的 `ACC_CAP` 切 tile，各核处理不相交 tile（仅非 constant 且 tile 数 > 1，最多 8 核）。
 - **效果**：v2 可见用时 8.41/10.27/8.47/10.39/7.27 → 7.19/8.84/7.25/8.86/6.64，分数 19.23 → 21.57；
   后续 `work_v3` 将 `ACC_CAP` 24576 → 8192 增加 tile 并行度，Pass 21.64；
-  **v5（线上，22.69）**：ScatterTile 清零改向量 `Duplicate`、float 直接整块 `DataCopyPad` 写出（去掉拷贝/转换循环）、`x` 首块在 LoadPaddings 中与 paddings 并行预取、合并屏障，可见用时 6.98/8.83/7.29/9.04/6.42 → **6.61/8.58/6.69/8.55/6.17**，分数 21.64 → **22.69**。
+  **v5（22.69）**：ScatterTile 清零改向量 `Duplicate`、float 直接整块 `DataCopyPad` 写出（去掉拷贝/转换循环）、`x` 首块在 LoadPaddings 中与 paddings 并行预取、合并屏障，可见用时 6.98/8.83/7.29/9.04/6.42 → **6.61/8.58/6.69/8.55/6.17**，分数 21.64 → **22.69**；
+  **v6（线上，23.91）**：新增 `TBuf xfBuf_`（32KB），half/bf16 输入分块读入后用 `Cast(xfLoc, xb, RoundMode::CAST_NONE, cnt)` 向量无损转 fp32 再参与计算（`xChunk` 上限 8192），half/bf16 输出用 `Cast` 转回后 `DataCopyPad` 写出，消除标量 half/bf16 解码/编码热循环；可见用时 6.61/8.58/6.69/8.55/6.17 → **6.68/6.83/6.84/6.70/6.35**，分数 22.69 → **23.91**。
 - **离线验证**：`verify/sim_v2.py` 镜像 v2 逻辑，1548 组随机 + 定例对拍 0 失配且与 v1 逐位一致；
   `verify/tmp/test_half.cpp` 验证 fp16 快速转换与标准解码在全部 65536 个输入上一致。
 
@@ -31,10 +32,11 @@
 
 | 路径 | 说明 |
 | :-- | :-- |
-| `PadV3Grad_submit/` | 提交快照（对应 `work_v5`，与线上一致，22.69） |
-| `PadV3Grad_submit_v3/` | v3 备份（21.64，回滚点） |
+| `PadV3Grad_submit/` | 提交快照（对应 `work_v6`，与线上一致，23.91） |
+| `PadV3Grad_submit_v5/` | v5 备份（22.69，回滚点） |
+| `PadV3Grad_submit_v3/` | v3 备份（21.64） |
 | `PadV3Grad_submit_v1/` | v1 备份（19.23） |
-| `work_v2/` ~ `work_v5/` | 优化实验副本（`work_v5` 与当前 submit 相同；v4 为 Duplicate/DMA 精简，v5 再加预取与屏障合并） |
+| `work_v2/` ~ `work_v6/` | 优化实验副本（`work_v6` 与当前 submit 相同；v5 预取+屏障合并，v6 向量 Cast half/bf16 输入输出） |
 | `优化记录_v2.md` | v2 改动、验证、踩坑与计时对比 |
 | `ref/` | 官方 PadV3Grad 参考实现（aclnn / op_api / op_host） |
 | `verify/` | `sim_v2.py`、`tmp/test_half.cpp`、桩头文件 |

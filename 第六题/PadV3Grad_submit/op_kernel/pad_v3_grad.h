@@ -162,6 +162,7 @@ private:
     TBuf<TPosition::VECCALC> accBuf_;
     TBuf<TPosition::VECCALC> xBuf_;
     TBuf<TPosition::VECCALC> padBuf_;
+    TBuf<TPosition::VECCALC> xfBuf_;   // half/bf16 输入向量 Cast 成 fp32 的临时缓冲（32KB）
 
     GlobalTensor<T> xGm_;
     GlobalTensor<T> yGm_;
@@ -196,6 +197,7 @@ __aicore__ inline void PadV3Grad<T>::Init(GM_ADDR x, GM_ADDR paddings, GM_ADDR y
     pipe_.InitBuffer(accBuf_, static_cast<uint32_t>(ACC_CAP) * 4U);
     pipe_.InitBuffer(xBuf_, static_cast<uint32_t>(X_TILE_BYTES));
     pipe_.InitBuffer(padBuf_, static_cast<uint32_t>(PAD_BUF_BYTES));
+    pipe_.InitBuffer(xfBuf_, static_cast<uint32_t>(X_TILE_BYTES));
     acc_ = reinterpret_cast<__ubuf__ float*>(accBuf_.Get<float>().GetPhyAddr());
     ready_ = true;
 }
@@ -214,6 +216,11 @@ __aicore__ inline void PadV3Grad<T>::LoadPaddings()
     // 非 constant 模式：与 paddings 并行把 x 的首个分块搬入 UB，省去一次串行 DMA 往返
     if (static_cast<int32_t>(t_->mode) != 0 && t_->xNumel > 0) {
         int32_t xChunk = X_TILE_BYTES / static_cast<int32_t>(sizeof(T));
+        if constexpr (!std::is_same<T, float>::value) {
+            if (xChunk > 8192) {
+                xChunk = 8192;   // fp32 临时缓冲 32KB = 8192 floats
+            }
+        }
         if (xChunk < 1) {
             xChunk = 1;
         }
@@ -452,12 +459,19 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
     // 3) 分块读 x，逐元素散射累加
     const int32_t dbytes = static_cast<int32_t>(sizeof(T));
     int32_t xChunk = X_TILE_BYTES / dbytes;
+    if constexpr (!std::is_same<T, float>::value) {
+        if (xChunk > 8192) {
+            xChunk = 8192;   // fp32 临时缓冲 32KB = 8192 floats
+        }
+    }
     if (xChunk < 1) {
         xChunk = 1;
     }
     const int64_t xNumel = t_->xNumel;
     __ubuf__ float* accp = acc_;
     LocalTensor<T> xb = xBuf_.Get<T>();
+    LocalTensor<float> xfLoc = xfBuf_.Get<float>();
+    __ubuf__ float* xfp = reinterpret_cast<__ubuf__ float*>(xfLoc.GetPhyAddr());
 
     // 首块已在 LoadPaddings 中预取（或由本函数发起）；DMA 与 Duplicate 共用一个屏障
     if (!firstChunkReady) {
@@ -467,6 +481,12 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
         DataCopyPad(xb, xGm_[0], cpIn0, padIn0);
     }
     PipeBarrier<PIPE_ALL>();
+    if constexpr (!std::is_same<T, float>::value) {
+        // half/bf16 -> fp32 向量无损转换（1 条 Cast 指令替代逐元素标量解码）
+        const int32_t cnt0 = static_cast<int32_t>((xNumel < xChunk) ? xNumel : xChunk);
+        Cast(xfLoc, xb, RoundMode::CAST_NONE, cnt0);
+        PipeBarrier<PIPE_ALL>();
+    }
 
     for (int64_t cs = 0; cs < xNumel; cs += xChunk) {
         const int64_t rem = xNumel - cs;
@@ -476,11 +496,21 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
             DataCopyPadExtParams<T> pad{};
             DataCopyPad(xb, xGm_[cs], cpIn, pad);
             PipeBarrier<PIPE_ALL>();
+            if constexpr (!std::is_same<T, float>::value) {
+                Cast(xfLoc, xb, RoundMode::CAST_NONE, cnt);
+                PipeBarrier<PIPE_ALL>();
+            }
         }
         __ubuf__ T* xp = reinterpret_cast<__ubuf__ T*>(xb.GetPhyAddr());
+        (void)xp;
 
         for (int32_t j = 0; j < cnt; ++j) {
-            const float v = LoadAsFloat<T>(xp, j);
+            float v;
+            if constexpr (std::is_same<T, float>::value) {
+                v = xp[j];
+            } else {
+                v = xfp[j];
+            }
             const int64_t off = baseMinusTile + mI;
             if (static_cast<uint64_t>(off) < tileLenU) {
                 accp[off] += v;
@@ -538,40 +568,22 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
 template <typename T>
 __aicore__ inline void PadV3Grad<T>::WriteTile(int64_t tileStart, int32_t tileLen)
 {
+    LocalTensor<float> accLoc = accBuf_.Get<float>();
     if constexpr (std::is_same<T, float>::value) {
-        // float：acc_ 本身就是 UB 中连续的 fp32 结果，直接整块 DMA 写出（无需拷贝/转换）
-        LocalTensor<float> accLoc = accBuf_.Get<float>();
+        // float：acc_ 本身就是 UB 中连续的 fp32 结果，直接整块 DMA 写出
         PipeBarrier<PIPE_ALL>();  // 标量累加写入 UB 完成后再交给 MTE3
         DataCopyExtParams cpOut{1U, static_cast<uint32_t>(static_cast<int64_t>(tileLen) * 4), 0U, 0U, 0U};
         DataCopyPad(yGm_[tileStart], accLoc, cpOut);
         return;
-    }
-    const int32_t dbytes = static_cast<int32_t>(sizeof(T));
-    int32_t outChunk = X_TILE_BYTES / dbytes;
-    if (outChunk < 1) {
-        outChunk = 1;
-    }
-    for (int32_t o = 0; o < tileLen; o += outChunk) {
-        int32_t ocnt = tileLen - o;
-        if (ocnt > outChunk) {
-            ocnt = outChunk;
-        }
+    } else {
+        // half / bf16：向量 Cast 成目标类型后整块 DMA 写出（替代逐元素标量转换循环）
         LocalTensor<T> ob = xBuf_.Get<T>();
-        __ubuf__ uint16_t* ou = reinterpret_cast<__ubuf__ uint16_t*>(ob.GetPhyAddr());
-        for (int32_t k = 0; k < ocnt; ++k) {
-            const float val = acc_[o + k];
-            if constexpr (std::is_same<T, half>::value) {
-                ou[k] = FloatToHalfBits(val);
-            } else {
-                ou[k] = FloatToBf16Bits(val);
-            }
-        }
-        PipeBarrier<PIPE_ALL>();
-        DataCopyExtParams cpOut{1U, static_cast<uint32_t>(static_cast<int64_t>(ocnt) * dbytes), 0U, 0U, 0U};
-        DataCopyPad(yGm_[tileStart + o], ob, cpOut);
-        if (o + outChunk < tileLen) {
-            PipeBarrier<PIPE_ALL>();  // 等本次搬出读完 xBuf 再覆盖
-        }
+        PipeBarrier<PIPE_ALL>();  // 标量累加写入 UB 完成后再交给向量单元
+        Cast(ob, accLoc, RoundMode::CAST_NONE, tileLen);
+        PipeBarrier<PIPE_ALL>();  // Cast 完成后再交给 MTE3
+        DataCopyExtParams cpOut{1U, static_cast<uint32_t>(static_cast<int64_t>(tileLen) * static_cast<int32_t>(sizeof(T))), 0U, 0U, 0U};
+        DataCopyPad(yGm_[tileStart], ob, cpOut);
+        return;
     }
 }
 
