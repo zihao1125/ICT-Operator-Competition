@@ -96,6 +96,8 @@ private:
     const StridedSliceGradTilingData* t_ = nullptr;
     GM_ADDR yAddr_ = nullptr;
     int32_t tileElems_ = 64;
+    bool dyInUb_ = false;        // 整块 dy 已随规格张量一起 MTE2 预取到 dyBuf_
+    int64_t dyInUbLen_ = 0;      // 预取的元素数
 };
 
 template <typename T>
@@ -258,13 +260,24 @@ __aicore__ inline void StridedSliceGrad<T>::ZeroOutput(int64_t yNumel)
             issued = 0;
         }
     }
-    PipeBarrier<PIPE_ALL>();
+    // 清零 DMA 先不阻塞标量阶段：发 MTE3_S 令牌，等 dense spec 标量解析完、
+    // 真正要散射写 y 之前再 WaitFlag，使清零写回与标量计算重叠。
+    SetFlag<HardEvent::MTE3_S>(EVENT_ID0);
 }
 
 template <typename T>
 __aicore__ inline void StridedSliceGrad<T>::CopyRangeBuffered(int64_t srcOff, int64_t dstOff, int64_t lenElems)
 {
     if (lenElems <= 0) {
+        return;
+    }
+    // 快路径：整块 dy 已在 UB 且源偏移 32B 对齐 -> 直接 UB->GM 写出，不再读 GM
+    if (dyInUb_ && srcOff >= 0 && srcOff + lenElems <= dyInUbLen_ &&
+        ((static_cast<uint64_t>(srcOff) * static_cast<uint64_t>(sizeof(T))) & 31ULL) == 0ULL) {
+        LocalTensor<T> srcUb = dyBuf_.Get<T>();
+        const uint32_t bytes = static_cast<uint32_t>(lenElems * static_cast<int64_t>(sizeof(T)));
+        DataCopyExtParams cpUb{1U, bytes, 0U, 0U, 0U};
+        DataCopyPad(yGm_[dstOff], srcUb[static_cast<uint32_t>(srcOff)], cpUb);
         return;
     }
     const int32_t tile = tileElems_;
@@ -363,7 +376,9 @@ __aicore__ inline void StridedSliceGrad<T>::Scatter(const int64_t* denseB, const
     if (K == 0) {
         if (fixed >= 0 && fixed < yNumel) {
             LocalTensor<T> db = dyBuf_.Get<T>();
-            CopyGmToUb(db, dyGm_, 0, 1);
+            if (!(dyInUb_ && dyInUbLen_ >= 1)) {
+                CopyGmToUb(db, dyGm_, 0, 1);
+            }
             CopyUbToGm(yGm_, fixed, db, 1);
         }
         return;
@@ -491,6 +506,15 @@ __aicore__ inline void StridedSliceGrad<T>::Process()
     IssueSpecDma(m, t->beginIsInt64 != 0, beginGm_, 64);
     IssueSpecDma(m, t->endIsInt64 != 0, endGm_, 128);
     IssueSpecDma(m, t->stridesIsInt64 != 0, stridesGm_, 192);
+    // 整块 dy 能放进 UB 时与规格 DMA 同批发出（重叠标量解析 + 清零写回）
+    if (totalDy > 0 && totalDy <= static_cast<int64_t>(tileElems_)) {
+        LocalTensor<T> db = dyBuf_.Get<T>();
+        DataCopyExtParams cpDy{1U, static_cast<uint32_t>(totalDy * static_cast<int64_t>(sizeof(T))), 0U, 0U, 0U};
+        DataCopyPadExtParams<T> padDy{};
+        DataCopyPad(db, dyGm_[0], cpDy, padDy);
+        dyInUb_ = true;
+        dyInUbLen_ = totalDy;
+    }
     PipeBarrier<PIPE_ALL>();
     ReadSpecUb(0, r, t->shapeIsInt64 != 0, specVals);
     int64_t dims[MAX_AXES];
@@ -540,6 +564,9 @@ __aicore__ inline void StridedSliceGrad<T>::Process()
     // ---------- 3. 清零输出 ----------
     ZeroOutput(yNumel);
     if (yNumel <= 0 || totalDy <= 0 || !shapeValid) {
+        if (yNumel > 0) {
+            WaitFlag<HardEvent::MTE3_S>(EVENT_ID0);
+        }
         return;
     }
 
@@ -787,10 +814,12 @@ __aicore__ inline void StridedSliceGrad<T>::Process()
             }
         }
         if (!validB) {
+            WaitFlag<HardEvent::MTE3_S>(EVENT_ID0);
             return;
         }
     }
-
+    // 清零写回完成后再散射（同一 GM 区域先写 0 后写有效值，必须保证顺序）
+    WaitFlag<HardEvent::MTE3_S>(EVENT_ID0);
     Scatter(denseB, denseS, denseCnt, yStride, static_cast<int32_t>(r), yNumel);
 }
 

@@ -9,7 +9,7 @@
 
 ## 成绩快照
 
-> 以下为 2026-12-24 01:34（北京时间）记录的线上状态，不是最终榜单。加权总分 **844.01**，排名 407 / 1009（分数会随各题最佳用时更新而小幅波动）。
+> 以下为 2026-12-24 01:40（北京时间）记录的线上状态，不是最终榜单。加权总分 **852**，排名 398 / 1009（分数会随各题最佳用时更新而小幅波动）。
 
 | 题号 | 算子 | 状态 | 分数 | 本仓源码目录 |
 | :--: | :--- | :--: | :---: | :--- |
@@ -21,7 +21,7 @@
 | 6 | PadV3Grad | ✅ Pass | 24.21 | [`第六题/`](第六题/README.md)（`work_v8` 细粒度事件同步替换 PIPE_ALL；v6 备份 `_submit_v6/`） |
 | 7 | PReluGradUpdate | ✅ Pass | 54.58 | 队友提交，本工作区无源码 |
 | 8 | QuantUpdateScatter | ✅ Pass | 47.69 | [`第八题/`](第八题/README.md)（`work_v9` 并行预取流水，V_MTE3 事件改 PIPE_ALL） |
-| 9 | StridedSliceGrad | ✅ Pass | 36.13 | [`第九题/`](第九题/README.md)（`work_v5` 规格张量并行 DMA 预取） |
+| 9 | StridedSliceGrad | ✅ Pass | 38.70 | [`第九题/`](第九题/README.md)（`work_v8` 规格+dy 并行预取、清零重叠、UB 直接写出；备份 `_bak_3613/`、`_bak_3401/`） |
 | 10 | SyncBatchNormGatherStats | ✅ Pass | 40.73（历史最高 41.64，波动） | [`第十题/`](第十题/README.md)（`work_v4` DMA/输出提前写；`work_v5` 去 PIPE_V 屏障未提分已回滚） |
 
 ## 目录约定
@@ -105,7 +105,8 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
   - 第 9 题 `work_v3` WA 详情：仅可见 tc2 失败（precision_ratio 0.90625，其余 Pass），时间 5.57/6.62 明显快于 submit（6.26/7.44）；改动为规格张量并行 DMA 预取 + 去 ZeroOutput 末尾屏障 + CopyRange 单缓冲，根因待定位，下一步做仅保留规格 DMA 预取的窄改动版 `work_v5`。
   - 第 9 题 `work_v5`（仅规格张量 4 路并行 DMA 预取到 `specBuf_`）Pass **36.13**（原 34.01，可见用时 7.444/6.257/5.883/6.500/5.923 → 7.097/5.930/5.407/5.947/5.657，50/50 通过），已同步 submit/zip/README；旧版备份 `StridedSliceGrad_submit_bak_3401/`。
   - 第 10 题 `work_v5`（移除 Process 内全部 `PipeBarrier<PIPE_V>()`）Pass 50/50 但 40.14（用时 6.197/5.900/5.963/5.904/5.944 变慢），已重交 submit（v4）回滚：submission `6b2c047bcab5116c9f2b1bcc` Pass 40.73（6.267/5.983/5.897/5.873/5.857，同代码受平台负载波动）；`work_v5/` 留作反例。
-  - 01:34 状态：配额已用约 19/50（含本账号张艺箫 5/50），加权总分 **844.01**，排名 **407/1009**；目标冲击前 60（前 50 门槛约 1458 分）。
+  - 第 9 题 `work_v8`（work_v5 + 整块 dy 与规格 DMA 同批预取 + 清零 DMA 与 dense spec 解析重叠 + CopyRange UB 直接写出快路径）Pass **38.70**（原 36.13，可见用时 7.097/5.930/5.407/5.947/5.657 → 6.553/5.560/5.027/5.527/5.147，50/50 通过），已同步 submit/zip/README；旧版备份 `StridedSliceGrad_submit_bak_3613/`。
+  - 01:38 状态：配额已用 19/50，加权总分 **851.72**，排名 **398/1009**；目标冲击前 60（前 50 门槛约 1451.65 分）。
 
 ## 版权与参考
 

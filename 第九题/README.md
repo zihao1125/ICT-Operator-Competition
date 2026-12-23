@@ -4,15 +4,16 @@
 | :-- | :-- |
 | 算子 | StridedSliceGrad（`StridedSlice` 反向：按 begin/end/strides 把上游梯度散射回输入形状） |
 | 状态 | ✅ Pass |
-| 分数 | **36.13**（2026-12-24 01:29 北京时间，`work_v5`） |
-| 线上提交 | `6b2c024bcab5116c9f25dc64`（`work_v5`，Pass，2026-12-23T17:18:03Z） |
+| 分数 | **38.70**（2026-12-24 01:38 北京时间，`work_v8`） |
+| 线上提交 | `6b2c0551cab5116c9f2d216a`（`work_v8`，Pass，2026-12-23T17:33Z） |
 | 最终源码 | [`StridedSliceGrad_submit/`](StridedSliceGrad_submit/) |
-| 本地同步 | `StridedSliceGrad_submit/` = `work_v5/`（旧 34.01 版本备份在 `StridedSliceGrad_submit_bak_3401/`） |
+| 本地同步 | `StridedSliceGrad_submit/` = `work_v8/`（备份：`_bak_3613/` = v5 36.13、`_bak_3401/` = v4 34.01） |
 | 提交包 | [`StridedSliceGrad_submit.zip`](StridedSliceGrad_submit.zip) |
 
 ## 实现思路
 
-- **`work_v5`（当前线上最佳，36.13）**：在 submit 基础上仅把 4 路规格张量（shape/begin/end/strides）的标量 `GetValue` 循环改为 4 条并行 `DataCopyPad` 预取到 `specBuf_`（1024B），`PipeBarrier<PIPE_ALL>` 后从 UB 标量读取解析。可见用时 7.444/6.257/5.883/6.500/5.923 → **7.097/5.930/5.407/5.947/5.657**，分数 34.01 → **36.13**（+2.12）。
+- **`work_v8`（当前线上最佳，38.70）**：在 v5 基础上把整块 `dy`（当 `dyNumel ≤ tileElems`）与 4 路规格 DMA 同批 MTE2 预取到 `dyBuf_`（与标量 dense spec 解析重叠）；清零 DMA 改为 `SetFlag<MTE3_S>(EVENT_ID0)` 不阻塞，待 dense spec 解析完、散射写 y 前再 `WaitFlag`（清零写回与标量解析重叠）；`CopyRangeBuffered` 增加 UB 快路径：`srcOff` 32B 对齐时直接从 `dyBuf_` 的 32B 对齐偏移 `DataCopyPad` 写出到 y（省掉临界路径上一次 GM 读）；`K==0` 路径也直接用预取的 dy。可见用时 7.444/6.257/5.883/6.500/5.923 → 7.097/5.930/5.407/5.947/5.657（v5，36.13）→ **6.553/5.560/5.027/5.527/5.147**（v8，38.70，+2.57，50/50 通过）。
+- **`work_v5`（36.13，已并入 submit）**：在 submit 基础上仅把 4 路规格张量（shape/begin/end/strides）的标量 `GetValue` 循环改为 4 条并行 `DataCopyPad` 预取到 `specBuf_`（1024B），`PipeBarrier<PIPE_ALL>` 后从 UB 标量读取解析。可见用时 7.444/6.257/5.883/6.500/5.923 → **7.097/5.930/5.407/5.947/5.657**，分数 34.01 → **36.13**（+2.12）。
 - **`work_v3` 反例（WA，已回滚）**：规格 DMA 预取 + 去 ZeroOutput 末尾屏障 + CopyRange 单缓冲；可见 tc2 precision_ratio 0.90625、其余 Pass，整体 Wrong Answer（说明清零写与散射写必须严格有序）。
 - **单核实现**（多核实验更慢，已回滚）：
   - `ZeroOutput` 批量清零输出；
@@ -30,11 +31,13 @@
 | :-- | :-- |
 | `StridedSliceGrad_submit/` | 最终提交工程（`op_kernel/strided_slice_grad.h` 为 kernel 主体） |
 | `StridedSliceGrad_submit.zip` | 提交包快照 |
-| `StridedSliceGrad_submit_bak_3401/`、`.zip` | v4 回滚点备份（34.01） |
+| `StridedSliceGrad_submit_bak_3613/`、`.zip` | v5 备份（36.13 回滚点） |
+| `StridedSliceGrad_submit_bak_3401/`、`.zip` | v4 备份（34.01 回滚点） |
 | `work_v2/` | 多核实验副本（更慢，已回滚） |
-| `work_v5/` | 规格张量并行 DMA 预取候选（= 当前 submit，36.13） |
+| `work_v5/` | 规格张量并行 DMA 预取（36.13） |
 | `work_v6/` | 步长散点 dyBuf_/yBuf_ 双缓冲事件流水候选（未提交） |
-| `work_v7/` | work_v5 + 清零 DMA 与 dense spec 标量解析重叠（MTE3_S 令牌延后等待，语法通过，未提交） |
+| `work_v7/` | work_v5 + 清零 DMA 与 dense spec 标量解析重叠（MTE3_S 令牌延后等待） |
+| `work_v8/` | = 当前 submit（v5 + dy 整块预取 + UB 直接写出，38.70） |
 | `code/` | 平台初始模板 |
 | `ref/` | TensorFlow `StridedSliceGrad` 参考实现（`tf_strided_slice_op*.cc` 等）及算子索引 json |
 | `verify/sim.py`、`verify/stub/` 等 | 离线对拍与语法自检 |
