@@ -7,7 +7,7 @@
 
 - 这是 **华为 ICT 算子赛（CANN Judge，Ascend C / CANN 9.0 / 9.1，Ascend 910B）** 的本地工作区，目录 `D:/ICT算子赛`。
 - 每道题一个顶层目录：`第一题/`、`第四题/`、`第五题/`、`第六题/`、`第八题/`、`第九题/`、`第十题/`
-  （第 2、3、7 题由队友提交，本工作区无源码）。
+  （第 2、3、4 题已有队友归档的通过版本；第 7 题由队友提交，本工作区无源码）。
 - 每题目录内：`<算子>_submit/` 为最终提交工程，`work_*` 为实验副本，`verify/` 为离线验证脚本，
   `ref/` 为参考资料，`README.md` 记录该题状态、方案与目录导航。总览见根 `README.md`。
 
@@ -56,11 +56,12 @@ git push
 ## 4. 内容维护约定
 
 - 更新某题最终提交时，同步更新该题 `<算子>_submit/`、对应 `.zip`（如需要）与该题 `README.md` 的状态/分数。
-- 根 `README.md` 的"成绩快照"表记录的是 2026-12-23 的数据，有新成绩时同步更新并注明日期。
-- 第 4 题 LayerNormV3 为唯一未通过（WA，0 分）的题；其 `work_p4A~W` 与 `verify/` 诊断脚本保留，勿删。
+- 根 `README.md` 的"成绩快照"表记录的是 2026-12-23 19:02（北京时间）的数据，有新成绩时同步更新并注明日期。
+- 第 4 题 LayerNormV3 线上最新为队友 `ltzrq1220` 提交的 Pass 33.57（2026-12-23T07:25:37Z，id `6b2b7771cab5116c9fcd06f7`，该版本源码 API 403 不可见）；本仓库已归档队友提供的通过版本 #2098454（33.46，`第四题/LayerNormV3_submit/`，提交 id `6b287d8485ad43bbe0f98757`）、原 WA 工程 `work_wa_53d4e14/` 与 `work_p4A~W` 诊断脚本，均保留勿删。不要用本地 WA 草稿或低于 33.57 的版本覆盖线上；33.46 归档版只作为通过版本回退点。
+- 第 2、3 题源码已归档在 `第二题/`、`第三题/`，分别与线上最新通过提交（`6b27f11a...`、`6b27f6f8...`）对应；第 7 题仍无源码。
 - 所有 `work_*` 实验目录、`.workbuddy/memory/` 历史日志均为存档，**不要删除**。
-- 已知不同步：第 5 题按行多核改动在 `第五题/work_v8/`；第 6 题 `ACC_CAP=8192` 在 `第六题/work_v3/`，
-  本地 `submit/` 可能不是线上最新版，改动前先比对。
+- 本地 `submit/` 已与线上最佳同步：`第五题/MultilabelMarginLoss_submit/` = `work_v8/`；`第六题/PadV3Grad_submit/` = `work_v3/`（`ACC_CAP=8192`）。改动前仍应先用 API 或 `verify/` 比对。
+- 第 5 题 `work_v11` 建立在 `work_v7`/`work_v9` 的批量 DMA 路径上，而 `work_v9` 线上出现过隐藏测试点 WA（可见 5/5 Pass，整体 Wrong Answer；补 `PipeBarrier` 无效）；未定位前**不要提交**批量 DMA 版本。
 
 ## 5. 提分与回滚规则（强制，任何 AI 必须遵守）
 
@@ -69,7 +70,7 @@ git push
 
 ### 标准流程（逐题进行）
 
-1. **确认并备份当前最高分版本**：每题 `<算子>_submit/` 目录就是最高分快照。动它之前先完整复制一份备份
+1. **确认并备份当前最高分版本**：每题 `<算子>_submit/` 目录就是最高分快照（队友提交、本工作区无源码的题除外）。动它之前先完整复制一份备份
    （如 `<算子>_submit_best/` 或 `work_vN/`），确保随时可以重交。
 2. **先离线、后在线**：任何优化先在新目录 `work_vN/` 里做；必须通过 `verify/` 对拍（0 失配）与
    `g++ -fsyntax-only` 语法自检，才允许提交。禁止拿未经离线验证的代码直接占配额。
@@ -87,23 +88,23 @@ git push
 5. **配额意识**：每日 50 次提交配额（UTC 16:00Z 重置 = 北京时间 00:00）。高成本实验先攒着，
    配额恢复后按"单题单版本、逐个对比"提交，一次只动一题。
 6. **同步到仓库**：每轮最优版本与回滚结果都要写进对应 `README.md` 并 `git commit && git push`，
-   本地 `submit/` 与线上最高分版本保持一致（当前已知不同步项见 §4 最后一条，先补齐再谈提分）。
+   本地 `submit/` 与线上最高分版本保持一致（同步关系见 §4；第 4 题线上最新源码不可见、第 7 题无源码，不要对这两题提交；第 2/3 题源码已归档）。
 
-### 当前最高分基线（2026-12-23 记录，回滚目标）
+### 当前最高分基线（2026-12-23 19:02 北京时间记录，回滚目标）
 
 | 题 | 算子 | 最高分 | 状态 | 最高分版本位置 |
 | :-: | :--- | :---: | :--: | :--- |
-| 1 | ConcatD | 49.01 | Pass | `第一题/ConcatD_submit/`（id `6b27f90285ad43bbe0dd2d49`） |
-| 2 | ConfusionTransposeD | 38.45 | Pass | 队友提交，本工作区无源码，**不要动** |
-| 3 | CTCLossV2 | 26.68 | Pass | 队友提交，本工作区无源码，**不要动** |
-| 4 | LayerNormV3 | 0（WA） | 未通过 | 已 0 分无下降空间；最佳精度快照 `第四题/LayerNormV3_submit_E/` |
-| 5 | MultilabelMarginLoss | 24.09 | Pass | `第五题/MultilabelMarginLoss_submit/`（含多核改动版见 `work_v8/`） |
-| 6 | PadV3Grad | 21.64 | Pass | `第六题/PadV3Grad_submit/`（`ACC_CAP=8192` 版见 `work_v3/`） |
+| 1 | ConcatD | 49.01 | Pass | `第一题/ConcatD_submit/`（id `6b2ad6accab5116c9faba093`） |
+| 2 | ConfusionTransposeD | 38.41 | Pass | `第二题/ConfusionTransposeD_submit/`（= 线上 id `6b27f11a85ad43bbe0c74007`） |
+| 3 | CTCLossV2 | 26.68 | Pass | `第三题/CTCLossV2_submit/`（= 线上 id `6b27f6f885ad43bbe0d79ca9`） |
+| 4 | LayerNormV3 | 33.57 | Pass | 线上最新为队友 `ltzrq1220` 提交（id `6b2b7771cab5116c9fcd06f7`，源码不可见）；归档通过版本 33.46 在 `第四题/LayerNormV3_submit/`，**不要动线上** |
+| 5 | MultilabelMarginLoss | 24.09 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v8/`，已与线上一致） |
+| 6 | PadV3Grad | 21.64 | Pass | `第六题/PadV3Grad_submit/`（= `work_v3/`，`ACC_CAP=8192`，已与线上一致） |
 | 7 | PReluGradUpdate | 54.60 | Pass | 队友提交，本工作区无源码，**不要动** |
-| 8 | QuantUpdateScatter | 38.63 | Pass | `第八题/QuantUpdateScatter_submit/` |
-| 9 | StridedSliceGrad | 34.25 | Pass | `第九题/StridedSliceGrad_submit/` |
-| 10 | SyncBatchNormGatherStats | 40.48 | Pass | `第十题/SyncBatchNormGatherStats_submit/` |
+| 8 | QuantUpdateScatter | 38.62 | Pass | `第八题/QuantUpdateScatter_submit/` |
+| 9 | StridedSliceGrad | 34.21 | Pass | `第九题/StridedSliceGrad_submit/` |
+| 10 | SyncBatchNormGatherStats | 40.41 | Pass | `第十题/SyncBatchNormGatherStats_submit/` |
 
-- 团队加权总分 744.41，排名 475/1002（2026-12-23，非最终榜单）。
-- 提分优先级建议：先把 §4 的本地 `submit/` 与线上最高分同步；随后优先 `p4`（0 分 → 任何 Pass 都是净增），
-  再考虑单核小 shape 题（p9/p6/p5）用更少指令/屏障逼近耗时下限，或第 10 题 `work_v3` 这类已离线就绪的优化。
+- 团队加权总分 811.15，排名 427/1006（2026-12-23 19:02 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
+- **配额状态**：2026-12-23 当日 50/50 已用尽，平台 429 提示北京时间 2026-12-24 00:00 重置；重置后按“单题单版本、逐个对比”提交，一次只动一题。
+- 提分优先级建议：第 10 题 `work_v3`（已验证，预计 +8~12，待配额恢复后提交）→ p6 `work_v5`（DMA/屏障精简）→ p5（注意 `work_v11` 的批量 DMA 隐藏 WA 风险）。第 4 题线上 33.57 的源码不可见，归档通过版本为 33.46；不建议在本工作区改 p4。

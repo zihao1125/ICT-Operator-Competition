@@ -25,7 +25,7 @@ using namespace ge;
 
 constexpr uint32_t WS_SYS_SIZE = 0U;
 constexpr int64_t MAX_RANK = 8;
-constexpr int64_t ACC_CAP_T = 24576;   // 与 kernel 侧 ACC_CAP 一致：y 累加分块容量
+constexpr int64_t ACC_CAP_T = 8192;   // 与 kernel 侧 ACC_CAP 一致：y 累加分块容量
 constexpr int64_t MAX_BLOCKS = 8;      // 非 constant 模式多核上限
 
 static ge::graphStatus GetPlatformInfo(gert::TilingContext* context, int64_t& coreNum)

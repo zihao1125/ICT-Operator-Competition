@@ -23,6 +23,22 @@ namespace optiling {
 using namespace ge;
 
 constexpr uint32_t WS_SYS_SIZE = 0U;
+constexpr int64_t MAX_BLOCKS = 8;
+
+static ge::graphStatus GetPlatformInfo(gert::TilingContext* context, int64_t& coreNum)
+{
+    coreNum = 1;
+    fe::PlatFormInfos* platformInfoPtr = context->GetPlatformInfo();
+    if (platformInfoPtr == nullptr) {
+        return ge::GRAPH_SUCCESS;
+    }
+    auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
+    const int64_t n = ascendcPlatform.GetCoreNumAiv();
+    if (n > 0) {
+        coreNum = n;
+    }
+    return ge::GRAPH_SUCCESS;
+}
 
 static ge::graphStatus GetWorkspaceSize(gert::TilingContext* context)
 {
@@ -116,7 +132,25 @@ static ge::graphStatus MultilabelMarginLossTilingFunc(gert::TilingContext* conte
     tiling->xDtype = xDtype;
     tiling->reserved = 0;
 
-    context->SetBlockDim(1U);
+    // reduction=none 时各行输出互不依赖，可按行无同步多核切分；
+    // 需要跨行归约的 mean/sum 仍保持单核，避免跨核同步。
+    uint32_t blockDim = 1U;
+    if (reduction == 0 && N >= 2 && C > 0) {
+        int64_t coreNum = 1;
+        (void)GetPlatformInfo(context, coreNum);
+        int64_t blocks = N;
+        if (blocks > coreNum) {
+            blocks = coreNum;
+        }
+        if (blocks > MAX_BLOCKS) {
+            blocks = MAX_BLOCKS;
+        }
+        if (blocks < 1) {
+            blocks = 1;
+        }
+        blockDim = static_cast<uint32_t>(blocks);
+    }
+    context->SetBlockDim(blockDim);
     context->SetTilingKey(tilingKey);
     return ge::GRAPH_SUCCESS;
 }

@@ -4,8 +4,10 @@
 | :-- | :-- |
 | 算子 | StridedSliceGrad（`StridedSlice` 反向：按 begin/end/strides 把上游梯度散射回输入形状） |
 | 状态 | ✅ Pass |
-| 分数 | 34.25（线上最佳快照） |
+| 分数 | 34.21（2026-12-23 19:02 线上快照） |
+| 线上提交 | `6b2b1a9bcab5116c9f087164`（v4 回滚版，Pass，2026-12-23T00:49:31Z） |
 | 最终源码 | [`StridedSliceGrad_submit/`](StridedSliceGrad_submit/) |
+| 本地同步 | `StridedSliceGrad_submit/` 与线上最新提交一致 |
 | 提交包 | [`StridedSliceGrad_submit.zip`](StridedSliceGrad_submit.zip) |
 
 ## 实现思路

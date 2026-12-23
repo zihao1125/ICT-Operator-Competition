@@ -4,8 +4,10 @@
 | :-- | :-- |
 | 算子 | QuantUpdateScatter（量化参数更新并按索引 scatter 到目标张量） |
 | 状态 | ✅ Pass |
-| 分数 | 38.63（线上快照；由初始 19.43 提升） |
+| 分数 | 38.62（2026-12-23 19:02 线上快照；由初始 19.43 提升） |
+| 线上提交 | `6b28939c85ad43bbe02f27ba`（v7，Pass，2026-12-21T02:49:00Z） |
 | 最终源码 | [`QuantUpdateScatter_submit/`](QuantUpdateScatter_submit/) |
+| 本地同步 | `QuantUpdateScatter_submit/` 与线上最新提交一致 |
 | 提交包 | [`QuantUpdateScatter_submit.zip`](QuantUpdateScatter_submit.zip) |
 
 ## 实现思路

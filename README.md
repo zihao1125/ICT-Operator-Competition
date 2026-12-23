@@ -9,22 +9,22 @@
 
 ## 成绩快照
 
-> 以下为 2026-12-23 记录的线上状态，不是最终榜单。加权总分 **744.41**，排名 **475 / 1002**。
+> 以下为 2026-12-23 19:02（北京时间）记录的线上状态，不是最终榜单。加权总分 **811.15**，排名 **427 / 1006**（分数会随各题最佳用时更新而小幅波动）。
 
 | 题号 | 算子 | 状态 | 分数 | 本仓源码目录 |
 | :--: | :--- | :--: | :---: | :--- |
 | 1 | ConcatD | ✅ Pass | 49.01 | [`第一题/`](第一题/README.md) |
-| 2 | ConfusionTransposeD | ✅ Pass | 38.45 | [`第二题/`](第二题/README.md) |
-| 3 | CTCLossV2 | ✅ Pass | 26.68 | [`第三题/`](第三题/README.md) |
-| 4 | LayerNormV3 | ❌ Wrong Answer | 0 | [`第四题/`](第四题/README.md) |
+| 2 | ConfusionTransposeD | ✅ Pass | 38.41 | [`第二题/`](第二题/README.md)（归档通过版本 #2091098，与线上最新一致） |
+| 3 | CTCLossV2 | ✅ Pass | 26.68 | [`第三题/`](第三题/README.md)（归档通过版本 #2091520，与线上最新一致） |
+| 4 | LayerNormV3 | ✅ Pass | 33.57 | [`第四题/`](第四题/README.md)（线上最新 33.57 由队友 ltzrq1220 提交；归档通过版本 #2098454 为 33.46） |
 | 5 | MultilabelMarginLoss | ✅ Pass | 24.09 | [`第五题/`](第五题/README.md) |
 | 6 | PadV3Grad | ✅ Pass | 21.64 | [`第六题/`](第六题/README.md) |
 | 7 | PReluGradUpdate | ✅ Pass | 54.60 | 队友提交，本工作区无源码 |
-| 8 | QuantUpdateScatter | ✅ Pass | 38.63 | [`第八题/`](第八题/README.md) |
-| 9 | StridedSliceGrad | ✅ Pass | 34.25 | [`第九题/`](第九题/README.md) |
-| 10 | SyncBatchNormGatherStats | ✅ Pass | 40.48 | [`第十题/`](第十题/README.md) |
+| 8 | QuantUpdateScatter | ✅ Pass | 38.62 | [`第八题/`](第八题/README.md) |
+| 9 | StridedSliceGrad | ✅ Pass | 34.21 | [`第九题/`](第九题/README.md) |
+| 10 | SyncBatchNormGatherStats | ✅ Pass | 40.41 | [`第十题/`](第十题/README.md) |
 
-说明：平台按「每题取最新一次提交」计分；部分题目的最新提交来自队友账号，无法在本工作区回滚或修改。第 4 题在上述快照中为 WA。仓库已补入 2026-12-21 通过评测的 [LayerNormV3 #2098454](第四题/results/2098454.md)，原 WA 工程保存在 [work_wa_53d4e14](第四题/work_wa_53d4e14/)。本次归档未重新提交评测。
+说明：平台按「每题取最新一次提交」计分；第 2/3/4/7 题的最新提交来自队友账号，无法在本工作区回滚或修改，**不要动**。第 4 题线上最新为队友 `ltzrq1220` 于 2026-12-23T07:25:37Z 提交的 Pass 33.57（id `6b2b7771cab5116c9fcd06f7`，可见用时 6.373/6.294/9.097/6.274/9.280 μs）；本仓库已归档队友提供的通过版本 [LayerNormV3 #2098454](第四题/results/2098454.md)（2026-12-21，33.46，源码在 `第四题/LayerNormV3_submit/`）、原 WA 工程 [`work_wa_53d4e14/`](第四题/work_wa_53d4e14/) 与 `work_p4*` 诊断版本，本次归档未重新提交评测。第 2、3 题源码已分别归档在 `第二题/`、`第三题/`（与线上最新一致）；第 5、6 题的本地 `submit/` 已分别与线上最佳 `work_v8`、`work_v3` 对齐。
 
 ## 目录约定
 
@@ -89,7 +89,7 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
 - 配额或冷却期无法立刻回滚时先记为「待回滚」，配额恢复后第一件事回滚，期间不再提交新版本；
 - 所有 `work_*` 实验与失败版本保留为存档，不覆盖 `submit/`，不使用 force push / reset 丢弃历史。
 
-各题当日线上成绩见上方「成绩快照」表；更完整的 AI 协作约定见 [`AGENTS.md`](AGENTS.md)。
+- **2026-12-23 19:02 状态**：当日 50 次提交配额已用尽（平台 429；北京时间 2026-12-24 00:00 重置）。第十题 `work_v3` 调度重排已完成离线验证（`verify/sim_v3_vs_submit.py` 2000 例与 v4 逐位一致，kernel `g++ -fsyntax-only` 通过），等待配额恢复后提交；若 Pass 但未提分或失败，将按上述规则回滚 `SyncBatchNormGatherStats_submit/`。2026-12-23 19:01 队友已推送第 2/3/4 题通过版本归档（p4 归档版 33.46）。各题当日线上成绩见上方「成绩快照」表，更完整的 AI 协作约定见 [`AGENTS.md`](AGENTS.md)。
 
 ## 版权与参考
 

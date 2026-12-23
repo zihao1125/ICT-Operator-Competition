@@ -3,10 +3,11 @@
 | 项 | 内容 |
 | :-- | :-- |
 | 算子 | ConcatD：沿 `concat_dim` 拼接任意个 ND 张量（动态输入个数 N） |
-| 线上提交 | `6b27f90285ad43bbe0dd2d49` |
+| 线上提交 | `6b2ad6accab5116c9faba093`（Pass，2026-12-22T19:59:40Z） |
 | 状态 | ✅ Pass（5/5 可见 + 45 隐藏测试点） |
 | 分数 | 49.01（本仓最佳） |
 | 最终源码 | [`ConcatD_submit/`](ConcatD_submit/) |
+| 本地同步 | `ConcatD_submit/` 的 op_host/op_kernel 与线上最新提交一致 |
 | 提交包 | [`ConcatD_submit.zip`](ConcatD_submit.zip) |
 
 ## 实现思路

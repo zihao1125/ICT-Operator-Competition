@@ -4,8 +4,10 @@
 | :-- | :-- |
 | 算子 | MultilabelMarginLoss（多标签 margin loss，`reduction ∈ {none, mean, sum}`） |
 | 状态 | ✅ Pass |
-| 分数 | 24.09（线上最佳快照记录） |
+| 分数 | 24.09（2026-12-23 19:02 快照） |
+| 线上提交 | `6b2adcb3cab5116c9fb4fb95`（v8，Pass，2026-12-22T20:25:23Z） |
 | 最终源码 | [`MultilabelMarginLoss_submit/`](MultilabelMarginLoss_submit/) |
+| 本地同步 | `MultilabelMarginLoss_submit/` = `work_v8/`（已与线上最佳对齐） |
 | 提交包 | [`MultilabelMarginLoss_submit.zip`](MultilabelMarginLoss_submit.zip) |
 
 ## 实现思路
@@ -19,7 +21,8 @@
   - v4 预存目标 / 非目标位置索引 + 普通 fp32 累加：Pass，20.57。
   - v5 连续循环去索引：20.36，低于 v4，回滚。
   - v8 在 `reduction = none` 时按行做无同步多核（最多 8 核，`row = blockIdx; row += blockNum`），mean/sum 仍单核：Pass，24.09。
-  - v10 / v11 为后续离线优化（v11：单趟 RowLoss、复用 pos、fp32 直接复用 x 行、去末尾屏障），未提交。
+  - v10 / v11 为后续离线优化（v11：单趟 RowLoss、复用 pos、fp32 直接复用 x 行、去末尾屏障），**未提交**。
+  - ⚠️ **v11 的批量 DMA 风险**：`work_v11` 建立在 `work_v7`/`work_v9` 的批量 DMA（x/target/is_target/y 一次多行 `DataCopyPad`）路径上，而 `work_v9` 线上提交（`6b2adbbf`）虽然 5/5 可见测试点 Pass，但整体判为 **Wrong Answer（隐藏测试点失败）**，补 `PipeBarrier` 无效（见 2026-12-23 记忆）。在定位该隐藏 WA 之前，不要提交 `work_v11` 或任何批量 DMA 版本；`verify/sim_v11.py` 只覆盖行内数值逻辑，不覆盖 DMA 搬运与隐藏 shape。
 - 离线验证：`verify/sim_v2.py` / `sim_v11.py` 逐用例对拍，0 失配（最大误差 ~1e-5 量级）。
 
 ## 目录导航
@@ -35,5 +38,4 @@
 
 ## 备注
 
-工作区里 `MultilabelMarginLoss_submit/` 与 `work_v8/` 存在少量差异（`work_v8` 含按行多核改动），
-线上最佳记录为 24.09；以实际代码为准，重新提交前可先用 `verify/` 对拍。
+本地 `MultilabelMarginLoss_submit/` 已与线上最佳（v8，24.09，id `6b2adcb3`）及 `work_v8/` 一致；`work_v11` 的批量 DMA 版本有隐藏 WA 风险，未提交。

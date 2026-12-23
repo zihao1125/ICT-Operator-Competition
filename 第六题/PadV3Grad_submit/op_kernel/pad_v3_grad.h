@@ -31,7 +31,7 @@ namespace NsPadV3Grad {
 
 using namespace AscendC;
 
-constexpr int32_t ACC_CAP = 24576;        // y 累加器容量（fp32 96KB）
+constexpr int32_t ACC_CAP = 8192;        // y 累加器容量（fp32 96KB）
 constexpr int32_t X_TILE_BYTES = 32768;   // x 读入 / y 写出分块字节数
 constexpr int32_t MAX_RANK = 8;
 constexpr int32_t PAD_BUF_BYTES = 256;    // 最多 2*8 个 int64 = 128B

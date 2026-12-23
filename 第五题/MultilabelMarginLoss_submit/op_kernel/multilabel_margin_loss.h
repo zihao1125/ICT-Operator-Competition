@@ -358,7 +358,9 @@ __aicore__ inline void MultilabelMarginLoss<T>::Process()
     const int32_t c = static_cast<int32_t>(C_);
     float totalSum = 0.0f;
     float totalComp = 0.0f;
-    for (int64_t row = 0; row < N_; ++row) {
+    const int64_t blk = static_cast<int64_t>(GetBlockIdx());
+    const int64_t bnum = static_cast<int64_t>(GetBlockNum());
+    for (int64_t row = blk; row < N_; row += bnum) {
         LoadXRow(row);
         BuildCntRow(row);
         int32_t tCount = 0;
