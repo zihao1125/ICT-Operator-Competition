@@ -33,7 +33,7 @@ using namespace AscendC;
 
 constexpr int32_t BATCH_BUF_BYTES = 16384;  // x / target / is_target 批量缓冲各 32KB
 constexpr int32_t Y_BUF_BYTES = 4096;       // y 批量写出缓冲
-constexpr int32_t VEC_TARGET_MAX = 24;      // 目标类数不超过该阈值时走直算公式
+constexpr int32_t VEC_TARGET_MAX = 64;      // 目标类数不超过该阈值时走直算公式（向量化后成本 O(tCount*C/64)，放宽阈值）
 constexpr int32_t VEC_CHUNK = 1024;         // 直算向量化分块（fp32，4KB 累加缓冲）
 
 __aicore__ inline float HalfBitsToFloat(uint16_t h)
