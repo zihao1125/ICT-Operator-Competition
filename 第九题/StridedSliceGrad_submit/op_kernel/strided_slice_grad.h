@@ -429,20 +429,39 @@ __aicore__ inline void StridedSliceGrad<T>::Scatter(const int64_t* denseB, const
                 pendLen = cEff;
             }
         } else {
-            // 步长散点：y 已整体清零，直接把有效元素逐点搬到 GM（避免标量 UB 读写）
-            LocalTensor<T> s0 = dyBuf_.Get<T>();
+            // 步长散点：dyBuf_/yBuf_ 双缓冲 + MTE2_MTE3/MTE3_MTE2 事件逐元素流水，
+            // 用一次性缓冲令牌替代每个元素的两次 PIPE_ALL（与 CopyRangeBuffered 同款写法）
+            LocalTensor<T> sbufA = dyBuf_.Get<T>();
+            LocalTensor<T> sbufB = yBuf_.Get<T>();
+            SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+            SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
             DataCopyExtParams cpOne{1U, static_cast<uint32_t>(sizeof(T)), 0U, 0U, 0U};
             DataCopyPadExtParams<T> pad{};
+            int64_t seq = 0;
             for (int64_t q = 0; q < cEff; ++q) {
                 const int64_t pos = rowBase + q * stepY;
                 if (pos < 0 || pos >= yNumel) {
                     continue;
                 }
-                DataCopyPad(s0, dyGm_[rowDyOff + q], cpOne, pad);
-                PipeBarrier<PIPE_ALL>();
-                DataCopyPad(yGm_[pos], s0, cpOne);
-                PipeBarrier<PIPE_ALL>();
+                if ((seq & 1) == 0) {
+                    WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+                    DataCopyPad(sbufA, dyGm_[rowDyOff + q], cpOne, pad);
+                    SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
+                    WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
+                    DataCopyPad(yGm_[pos], sbufA, cpOne);
+                    SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+                } else {
+                    WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+                    DataCopyPad(sbufB, dyGm_[rowDyOff + q], cpOne, pad);
+                    SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID1);
+                    WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID1);
+                    DataCopyPad(yGm_[pos], sbufB, cpOne);
+                    SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
+                }
+                ++seq;
             }
+            WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
+            WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID1);
         }
 
         // 外层 odometer 前进
