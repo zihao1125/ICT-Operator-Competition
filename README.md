@@ -1,0 +1,84 @@
+# 华为 ICT 算子赛 · Ascend C 算子实现归档
+
+本仓库归档了 **华为 ICT 算子赛（CANN Judge 在线判题）** 全部 10 道赛题的代码、实现说明、离线验证脚本与迭代记录。
+
+- **赛事平台**：CANN Judge（[cannjudge.cn](https://cannjudge.cn/public/ictcompetition)），在线编写 / 提交算子工程并判题
+- **软硬件环境**：昇腾 Ascend 910B，CANN 9.0.0 / 9.1.0，Ascend C 算子工程（`op_host` tiling + `op_kernel` kernel）
+- **判题方式**：编译构建后在 NPU 上跑测试点，按 dtype 比较数值精度（fp32 `1e-4` / fp16 `1e-3` / 整型精确），结合运行时间计分
+- **归档时间**：2026-12-23
+
+## 成绩快照
+
+> 以下为 2026-12-23 记录的线上状态，不是最终榜单。加权总分 **744.41**，排名 **475 / 1002**。
+
+| 题号 | 算子 | 状态 | 分数 | 本仓源码目录 |
+| :--: | :--- | :--: | :---: | :--- |
+| 1 | ConcatD | ✅ Pass | 49.01 | [`第一题/`](第一题/README.md) |
+| 2 | ConfusionTransposeD | ✅ Pass | 38.45 | 队友提交，本工作区无源码 |
+| 3 | CTCLossV2 | ✅ Pass | 26.68 | 队友提交，本工作区无源码 |
+| 4 | LayerNormV3 | ❌ Wrong Answer | 0 | [`第四题/`](第四题/README.md) |
+| 5 | MultilabelMarginLoss | ✅ Pass | 24.09 | [`第五题/`](第五题/README.md) |
+| 6 | PadV3Grad | ✅ Pass | 21.64 | [`第六题/`](第六题/README.md) |
+| 7 | PReluGradUpdate | ✅ Pass | 54.60 | 队友提交，本工作区无源码 |
+| 8 | QuantUpdateScatter | ✅ Pass | 38.63 | [`第八题/`](第八题/README.md) |
+| 9 | StridedSliceGrad | ✅ Pass | 34.25 | [`第九题/`](第九题/README.md) |
+| 10 | SyncBatchNormGatherStats | ✅ Pass | 40.48 | [`第十题/`](第十题/README.md) |
+
+说明：平台按「每题取最新一次提交」计分；部分题目的最新提交来自队友账号，无法在本工作区回滚或修改。第 4 题为本次唯一未攻克的题（bf16 路径与官方内置 TBE 核的舍入语义存在差异）。
+
+## 目录约定
+
+每道题一个顶层目录（`第一题/` … `第十题/`），内部结构基本统一：
+
+```
+第X题/
+├── README.md                     # 本题说明：状态、方案、目录导航、踩坑
+├── <算子>_submit/                # 【最终版本】与线上提交一致的完整 CANN 算子工程
+├── <算子>_submit.zip             # 提交包快照
+├── <算子>_submit_v1/、_E/ …      # 历史备份 / 精度最优快照（视题目而定）
+├── code/                         # 平台下发的初始模板工程
+├── work_*/                       # 各轮优化实验副本（非最终版，不保证正确）
+├── verify/                       # 离线自查：Python 逐行模拟 kernel 逻辑、驱动、桩头文件
+├── ref/                          # 官方参考实现 / 文档资料镜像
+├── 实现说明.md / 优化记录_v2.md   # 设计说明与迭代记录
+└── 在线粘贴清单.md               # 在线提交时实际替换的源文件全文
+```
+
+CANN 算子工程内部结构：
+
+- `op_host/`：算子定义（`_def.cpp`）、shape 推导（`_infershape.cpp`）、tiling 计算（`_tiling.cpp`）
+- `op_kernel/`：kernel 实现（`.cpp` 入口 + `.h` 主体 + tiling data 头文件）
+- `examples/`：单算子调用示例与 `run.sh`
+- `samples/`：首个测试点输入与 `reference.py` 参考实现
+- `tests/ut/`：本地单元测试（fixture 需按题目语义自行补充）
+
+## 构建与调测
+
+```bash
+source /path/to/cann/set_env.sh     # CANN 9.0.0 或 9.1.0
+
+bash build.sh -j4                   # 仅构建 RUN 包
+DEVICE_ID=0 bash build.sh -j4 -e    # 构建并运行首个测试点，与参考实现比对
+NLOHMANN_JSON_INCLUDE_DIR=/path/to/json/include \
+GTEST_SOURCE_DIR=/path/to/googletest \
+bash build.sh -j4 -u                # 本地 UT（需本地 GoogleTest 1.14.0、nlohmann/json 3.11.3 源码）
+```
+
+离线自查（无需 NPU）：
+
+```bash
+python verify/sim*.py               # 纯 Python 镜像 kernel 逻辑，随机 + 边界用例对拍
+g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel/*.cpp
+```
+
+## 共性问题与经验
+
+- **多核不一定更快**：910B 判题环境下多核 `blockDim` 需谨慎，第 1 题无条件 4 核触发 ACL 507035 / Runtime Error，第 9 题多核后反而更慢；多数题目最终保持单核，仅在 `reduction=none` 等按行独立场景条件启用多核。
+- **以官方参考实现为准**：后续题目均先按官方参考实现的单核思路跑通，再做向量化 / 流水 / 多核优化。
+- **向量化有边界**：第 5 题、第 8 题的向量化尝试出现过 WA / Runtime Error，最终以标量直算 + 索引复用稳定提分。
+- **提交即消耗配额**：每日 50 次提交，迭代采用「先离线验证，再提交，变慢即回滚」策略；本地保留全部实验副本作为存档。
+- **Ascend C 语法坑**：kernel 侧 `ListTensorDesc::GetDataPtr` 非 `const`；aicore 禁止 `float` 与 `unsigned int` 直接 `static_cast`。
+
+## 版权与参考
+
+各题 `ref/`、`参考资料_*` 下的内容来自 CANN / TensorFlow 等开源项目的官方实现或公开文档，版权归原项目所有，仅作学习参考；其余为本团队参赛代码。

@@ -1,0 +1,24 @@
+# 工具 / 会话目录（不纳入仓库）
+.agent-tools/
+.workbuddy/
+*.miora
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.iml
+
+# 编译产物与临时文件
+__pycache__/
+*.pyc
+*.pyo
+*.o
+*.obj
+*.so
+*.a
+*.exe
+*.out
+*.log
+build/
+cmake-build-*/
+CMakeFiles/

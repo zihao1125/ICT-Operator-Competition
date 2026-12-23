@@ -1,0 +1,42 @@
+# 第 6 题 · PadV3Grad
+
+| 项 | 内容 |
+| :-- | :-- |
+| 算子 | PadV3Grad（PadV3 反向：constant / reflect / symmetric / edge / circular 模式） |
+| 状态 | ✅ Pass |
+| 分数 | 21.64（线上最佳快照记录） |
+| 最终源码 | [`PadV3Grad_submit/`](PadV3Grad_submit/) |
+| 提交包 | [`PadV3Grad_submit.zip`](PadV3Grad_submit.zip) |
+| 优化记录 | [`优化记录_v2.md`](优化记录_v2.md) |
+
+## 实现思路
+
+- **`constant` 模式**：不再逐元素标量扫描，按 y 的行做 GM→UB→GM 的 DMA 拷贝，相邻连续行合并为一次 DMA。
+- **非 constant 模式**：
+  - 坐标映射改为增量状态机（`edge` clamp、`circular` +1 回绕、`reflect` 到边界折返并前进、`symmetric` 原地折返），热循环无 64 位取模；
+  - 里程表拆为「内维逐元素增量 + 外维每行推进一次」；
+  - 越界判断合并为一次无符号比较 `(uint64_t)off < tileLen`；
+  - dtype 用 `if constexpr` 编译期展开（float / half / bf16）；
+  - fp16→fp32 用无循环快速转换（次正规 / 0 / inf 走稀有分支，全 65536 位模式 bit-exact）；
+  - 多核：按 y 的 `ACC_CAP` 切 tile，各核处理不相交 tile（仅非 constant 且 tile 数 > 1，最多 8 核）。
+- **效果**：v2 可见用时 8.41/10.27/8.47/10.39/7.27 → 7.19/8.84/7.25/8.86/6.64，分数 19.23 → 21.57；
+  后续 `work_v3` 将 `ACC_CAP` 24576 → 8192 增加 tile 并行度，Pass 21.64。
+- **离线验证**：`verify/sim_v2.py` 镜像 v2 逻辑，1548 组随机 + 定例对拍 0 失配且与 v1 逐位一致；
+  `verify/tmp/test_half.cpp` 验证 fp16 快速转换与标准解码在全部 65536 个输入上一致。
+
+## 目录导航
+
+| 路径 | 说明 |
+| :-- | :-- |
+| `PadV3Grad_submit/` | 提交快照（`ACC_CAP = 24576`，对应 v2） |
+| `PadV3Grad_submit_v1/` | v1 备份（19.23） |
+| `work_v2/` ~ `work_v5/` | 优化实验副本（`work_v3` 为 `ACC_CAP = 8192`；v4/v5 为未提交的 DMA/屏障精简） |
+| `优化记录_v2.md` | v2 改动、验证、踩坑与计时对比 |
+| `ref/` | 官方 PadV3Grad 参考实现（aclnn / op_api / op_host） |
+| `verify/` | `sim_v2.py`、`tmp/test_half.cpp`、桩头文件 |
+| `code/`、`template.zip` | 平台模板 |
+
+## 踩坑
+
+- Ascend C kernel 禁止 `float` 与 `unsigned int` 直接互转：`static_cast<float>(uint32_t)` 编译报错，
+  需先转 `int32_t` 再转 `float`。
