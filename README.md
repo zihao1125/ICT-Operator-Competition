@@ -9,7 +9,7 @@
 
 ## 成绩快照
 
-> 以下为 2026-12-24 01:47（北京时间）记录的线上状态，不是最终榜单。加权总分 **852.32**，排名 398 / 1009（分数会随各题最佳用时更新而小幅波动）。
+> 以下为 2026-12-24 01:48（北京时间）记录的线上状态，不是最终榜单。加权总分 **852.40**，排名 398 / 1009（分数会随各题最佳用时更新而小幅波动）。
 
 | 题号 | 算子 | 状态 | 分数 | 本仓源码目录 |
 | :--: | :--- | :--: | :---: | :--- |
@@ -17,7 +17,7 @@
 | 2 | ConfusionTransposeD | ✅ Pass | 38.41 | [`第二题/`](第二题/README.md)（归档通过版本 #2091098，与线上最新一致） |
 | 3 | CTCLossV2 | ✅ Pass | 26.65 | [`第三题/`](第三题/README.md)（归档通过版本 #2091520，与线上最新一致） |
 | 4 | LayerNormV3 | ✅ Pass | 33.57 | [`第四题/`](第四题/README.md)（线上最新 33.57 由队友 ltzrq1220 提交；归档通过版本 #2098454 为 33.46） |
-| 5 | MultilabelMarginLoss | ✅ Pass | 27.60 | [`第五题/`](第五题/README.md)（`work_v14` 直算向量化累加；v13/v12/v11 备份在 `MultilabelMarginLoss_submit_v13/`、`_v12/`、`_v11/`） |
+| 5 | MultilabelMarginLoss | ✅ Pass | 27.82 | [`第五题/`](第五题/README.md)（`work_v16` 直算向量化 + 目标类阈值 64；v14/v13/v12/v11 备份在 `MultilabelMarginLoss_submit_v14/`、`_v13/`、`_v12/`、`_v11/`） |
 | 6 | PadV3Grad | ✅ Pass | 24.21 | [`第六题/`](第六题/README.md)（`work_v8` 细粒度事件同步替换 PIPE_ALL；v6 备份 `_submit_v6/`） |
 | 7 | PReluGradUpdate | ✅ Pass | 54.58 | 队友提交，本工作区无源码 |
 | 8 | QuantUpdateScatter | ✅ Pass | 47.69 | [`第八题/`](第八题/README.md)（`work_v9` 并行预取流水，V_MTE3 事件改 PIPE_ALL） |
@@ -87,6 +87,8 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
 - 配额或冷却期无法立刻回滚时先记为「待回滚」，配额恢复后第一件事回滚，期间不再提交新版本；
 - 所有 `work_*` 实验与失败版本保留为存档，不覆盖 `submit/`，不使用 force push / reset 丢弃历史。
 
+> **计分公式（CANNJudge 官方文档）**：每个测试点得分 = `100 / (1 + ln(耗时 / TBest) / ln(1.5))`，题目得分 = 全部计入排行榜测试点（含隐藏）得分的平均值；TBest 是全站动态最优，其他队伍刷新 TBest 时同一份代码的分数会小幅变化。因此**同一代码两次提交的分数可能相差 ±0.2 分**，隐藏测试点约占 45/50，提分主要看大尺寸 / 多目标类用例；可见的 5 个测试点只占约 10% 权重。
+
 - **2026-12-24 00:25 状态（配额重置后的第一轮）**：
   - 第 10 题 `work_v3` 午夜自动提交 Pass 38.79（低于基准 40.39），已自动重交 submit（v4）回滚为 Pass 39.72。
   - 第 6 题 `work_v5` Pass，22.69（原 21.64，可见用时 6.98/8.83/7.29/9.04/6.42 → 6.61/8.58/6.69/8.55/6.17），已同步 submit/zip。
@@ -102,12 +104,14 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
   - 01:03 轮（浏览器提交，本账号张艺箫）：第 5 题 `work_v12`（mean/sum 的标量 y 写回并入最后一批 `BatchCopyOut`，合并一次屏障）Pass **26.84**（原 26.71；可见用时 6.38/6.04/7.52/6.80/8.28 → 6.15/5.85/7.43/6.74/8.30），已同步 submit/zip/README（v11 备份在 `MultilabelMarginLoss_submit_v11/`）；第 6 题 `work_v7`（首 tile `Duplicate` 提前到 `LoadPaddings` 并行、省一次 `PIPE_ALL`）Pass 23.88（用时 6.647/6.797/6.597/6.477/6.173），未超 23.91 已回滚（回滚后 23.86），`work_v7/` 留作反例存档。
   - 01:14 轮（本账号张艺箫）：第 5 题 `work_v13`（2 字节 dtype 的 x 在 `BatchCopyIn` 用向量 `Cast` 一次解成 fp32，替代 `RowLoss` 单趟逐元素标量解码，fp32 路径不变）Pass **27.42**（原 26.84；可见用时 6.15/5.85/7.43/6.74/8.30 → 6.093/5.780/7.003/6.577/8.230），已同步 submit/zip/README（v12 备份在 `MultilabelMarginLoss_submit_v12/`）。
   - 01:31 轮（本账号张艺箫）：第 5 题 `work_v14`（直算路径向量化：单趟拆出目标类 `base/wf` 与非目标类 x 向量，对每个目标类做 `Adds→Maxs→Muls→Add` 向量累加替代 `O(tCount*oCount)` 标量嵌套循环；`VEC_CHUNK=1024`，新增 4KB `accBuf_`）Pass **27.60**（原 27.42；可见用时 6.093/5.780/7.003/6.577/8.230 → **6.443/5.753/7.140/6.811/8.117**，单点有快有慢但加权总分提高），已同步 submit/zip/README（v13 备份在 `MultilabelMarginLoss_submit_v13/`）。
+  - 01:38 轮（本账号张艺箫）：第 5 题 `work_v15`（v14 + `c>=128` 时 `Duplicate` 清零 `wt_` + `VEC_TARGET_MAX` 24→64）Pass **27.47**（用时 6.403/5.854/7.200/6.920/8.310），低于 27.60 → 重交 `work_v14` 回滚，回滚后 Pass **27.78**（submission `6b2c07c3cab5116c9f330d6f`，ID 2157062；用时 6.240/5.803/7.053/6.763/8.043）——同代码两次 27.60/27.78，验证计时噪声约 ±0.2。
+  - 01:45 轮（本账号张艺箫）：第 5 题 `work_v16`（只保留 `VEC_TARGET_MAX` 24→64，让目标类 25~64 的用例走向量直算而不走标量堆排序；不做 `Duplicate` 清零点改动）Pass **27.82**（ID 2157121；用时 6.333/5.984/7.064/6.770/8.167），高于 27.78 → 保留为新最高，已同步 submit/zip/README（v14 备份在 `MultilabelMarginLoss_submit_v14/`）。另存未提交草稿 `work_v15_nocompact/`（整行向量化 + `Cast` 写 is_target，因行偏移 32B 对齐限制未验证）。
   - 第 9 题 `work_v3` WA 详情：仅可见 tc2 失败（precision_ratio 0.90625，其余 Pass），时间 5.57/6.62 明显快于 submit（6.26/7.44）；改动为规格张量并行 DMA 预取 + 去 ZeroOutput 末尾屏障 + CopyRange 单缓冲，根因待定位，下一步做仅保留规格 DMA 预取的窄改动版 `work_v5`。
   - 第 9 题 `work_v5`（仅规格张量 4 路并行 DMA 预取到 `specBuf_`）Pass **36.13**（原 34.01，可见用时 7.444/6.257/5.883/6.500/5.923 → 7.097/5.930/5.407/5.947/5.657，50/50 通过），已同步 submit/zip/README；旧版备份 `StridedSliceGrad_submit_bak_3401/`。
   - 第 10 题 `work_v5`（移除 Process 内全部 `PipeBarrier<PIPE_V>()`）Pass 50/50 但 40.14（用时 6.197/5.900/5.963/5.904/5.944 变慢），已重交 submit（v4）回滚：submission `6b2c047bcab5116c9f2b1bcc` Pass 40.73（6.267/5.983/5.897/5.873/5.857，同代码受平台负载波动）；`work_v5/` 留作反例。
   - 第 9 题 `work_v8`（work_v5 + 整块 dy 与规格 DMA 同批预取 + 清零 DMA 与 dense spec 解析重叠 + CopyRange UB 直接写出快路径）Pass **38.70**（原 36.13，可见用时 7.097/5.930/5.407/5.947/5.657 → 6.553/5.560/5.027/5.527/5.147，50/50 通过），已同步 submit/zip/README；旧版备份 `StridedSliceGrad_submit_bak_3613/`。
   - 第 9 题 `work_v9`（v8 + 步长散点分支双缓冲事件流水）Pass **38.78**（原 38.70，可见用时 6.750/5.697/5.213/5.737/5.504，50/50 通过），已同步 submit/zip/README；v8 备份 `StridedSliceGrad_submit_bak_3870/`。
-  - 01:47 状态：配额已用 20/50，加权总分 **852.32**，排名 **398/1009**；目标冲击前 60（前 50 门槛约 1457.67 分）。
+  - 01:48 状态：配额已用约 21/50（含本账号张艺箫 8/50），加权总分 **852.40**，排名 **398/1009**；目标冲击前 60（前 50 门槛约 1458 分）。
 
 ## 版权与参考
 
