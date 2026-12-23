@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
+#include "infershape_case_executor.h"
 #include "layer_norm_v3_tiling_data.h"
 
 namespace LayerNormV3UT {
@@ -40,12 +41,28 @@ struct LayerNormV3TestParam {
     uint64_t tilingDataMaxSize;
 };
 
-// TODO: 以下期望值基于初始模板实现，修改 tiling 逻辑后请更新：
-//   expectTilingKey:  参考 op_kernel/layer_norm_v3_tiling_key.h 和 op_host/layer_norm_v3_tiling.cpp 中 tilingKey 的逻辑
-//   expectTilingData: 参考 op_host/layer_norm_v3_tiling.cpp 中 TilingData 各字段的赋值
-//   expectWorkspaces: 参考 op_host/layer_norm_v3_tiling.cpp 中 GetWorkspaceSize 的逻辑
+TEST(LayerNormShape, NegativeAxes)
+{
+    using Para = gert::InfershapeContextPara;
+    vector<Para::TensorDescription> inputs = {
+        {{{4,6,8},{4,6,8}},DT_FLOAT16,FORMAT_ND},
+        {{{8},{8}},DT_FLOAT,FORMAT_ND}, {{{8},{8}},DT_FLOAT,FORMAT_ND}};
+    vector<Para::TensorDescription> outputs = {
+        {{{4,6,8},{4,6,8}},DT_FLOAT16,FORMAT_ND},
+        {{{4,1,1},{4,1,1}},DT_FLOAT,FORMAT_ND}, {{{4,1,1},{4,1,1}},DT_FLOAT,FORMAT_ND}};
+    vector<Para::OpAttr> attrs = {
+        {"begin_norm_axis",Ops::Math::AnyValue::CreateFrom<int64_t>(-2)},
+        {"begin_params_axis",Ops::Math::AnyValue::CreateFrom<int64_t>(-1)}};
+    Para p(OP_NAME,inputs,outputs,attrs);
+    ExecuteTestCase(p,ge::GRAPH_SUCCESS,{{4,6,8},{4,1,1},{4,1,1}});
+}
+
 static LayerNormV3TestParam testCases[] = {
-    {"layer_norm_v3_0", {4, 6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT, ge::FORMAT_ND, "Ascend910B", ge::GRAPH_SUCCESS, 1UL, "0 1 0 ", {0}, 64, 262144, 4096},
+    {"layer_norm_v3_0", {4, 6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT, ge::FORMAT_ND, "Ascend910B", ge::GRAPH_SUCCESS, 0UL, "4 48 48 64 5220320684 ", {0}, 64, 262144, 4096},
+    {"layer_norm_v3_3", {4, 6, 8}, ge::DT_FLOAT16, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 6, 8}, ge::DT_FLOAT16, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT, ge::FORMAT_ND, "Ascend910B", ge::GRAPH_SUCCESS, 3UL, "4 48 48 64 5220320684 ", {0}, 64, 262144, 4096},
+    {"layer_norm_v3_4", {4, 6, 8}, ge::DT_BF16, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 6, 8}, ge::DT_BF16, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT, ge::FORMAT_ND, "Ascend910B", ge::GRAPH_SUCCESS, 4UL, "4 48 48 64 5220320684 ", {0}, 64, 262144, 4096},
+    {"layer_norm_v3_5", {4, 6, 8}, ge::DT_FLOAT16, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 6, 8}, ge::DT_FLOAT16, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT16, ge::FORMAT_ND, {4, 1, 1}, ge::DT_FLOAT16, ge::FORMAT_ND, "Ascend910B", ge::GRAPH_SUCCESS, 5UL, "4 48 48 64 5220320684 ", {0}, 64, 262144, 4096},
+    {"layer_norm_v3_6", {4, 6, 8}, ge::DT_BF16, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {6, 8}, ge::DT_FLOAT, ge::FORMAT_ND, {4, 6, 8}, ge::DT_BF16, ge::FORMAT_ND, {4, 1, 1}, ge::DT_BF16, ge::FORMAT_ND, {4, 1, 1}, ge::DT_BF16, ge::FORMAT_ND, "Ascend910B", ge::GRAPH_SUCCESS, 6UL, "4 48 48 64 5220320684 ", {0}, 64, 262144, 4096},
 };
 
 class LayerNormV3TilingTest : public testing::TestWithParam<LayerNormV3TestParam> {

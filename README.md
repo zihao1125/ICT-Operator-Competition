@@ -14,8 +14,8 @@
 | 题号 | 算子 | 状态 | 分数 | 本仓源码目录 |
 | :--: | :--- | :--: | :---: | :--- |
 | 1 | ConcatD | ✅ Pass | 49.01 | [`第一题/`](第一题/README.md) |
-| 2 | ConfusionTransposeD | ✅ Pass | 38.45 | 队友提交，本工作区无源码 |
-| 3 | CTCLossV2 | ✅ Pass | 26.68 | 队友提交，本工作区无源码 |
+| 2 | ConfusionTransposeD | ✅ Pass | 38.45 | [`第二题/`](第二题/README.md) |
+| 3 | CTCLossV2 | ✅ Pass | 26.68 | [`第三题/`](第三题/README.md) |
 | 4 | LayerNormV3 | ❌ Wrong Answer | 0 | [`第四题/`](第四题/README.md) |
 | 5 | MultilabelMarginLoss | ✅ Pass | 24.09 | [`第五题/`](第五题/README.md) |
 | 6 | PadV3Grad | ✅ Pass | 21.64 | [`第六题/`](第六题/README.md) |
@@ -24,7 +24,7 @@
 | 9 | StridedSliceGrad | ✅ Pass | 34.25 | [`第九题/`](第九题/README.md) |
 | 10 | SyncBatchNormGatherStats | ✅ Pass | 40.48 | [`第十题/`](第十题/README.md) |
 
-说明：平台按「每题取最新一次提交」计分；部分题目的最新提交来自队友账号，无法在本工作区回滚或修改。第 4 题为本次唯一未攻克的题（bf16 路径与官方内置 TBE 核的舍入语义存在差异）。
+说明：平台按「每题取最新一次提交」计分；部分题目的最新提交来自队友账号，无法在本工作区回滚或修改。第 4 题在上述快照中为 WA。仓库已补入 2026-12-21 通过评测的 [LayerNormV3 #2098454](第四题/results/2098454.md)，原 WA 工程保存在 [work_wa_53d4e14](第四题/work_wa_53d4e14/)。本次归档未重新提交评测。
 
 ## 目录约定
 
@@ -89,7 +89,7 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
 - 配额或冷却期无法立刻回滚时先记为「待回滚」，配额恢复后第一件事回滚，期间不再提交新版本；
 - 所有 `work_*` 实验与失败版本保留为存档，不覆盖 `submit/`，不使用 force push / reset 丢弃历史。
 
-当前各题最高分基线见上方「成绩快照」表；更完整的 AI 协作约定见 [`AGENTS.md`](AGENTS.md)。
+各题当日线上成绩见上方「成绩快照」表；更完整的 AI 协作约定见 [`AGENTS.md`](AGENTS.md)。
 
 ## 版权与参考
 

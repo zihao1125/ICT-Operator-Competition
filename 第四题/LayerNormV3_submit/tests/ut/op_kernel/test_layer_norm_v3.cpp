@@ -84,20 +84,12 @@ TEST_F(LayerNormV3KernelTest, test_kernel_run)
     { std::ifstream f(root + "/input/gamma.bin", std::ios::binary); ASSERT_TRUE(f.good()); f.read(reinterpret_cast<char*>(gamma), 192); ASSERT_EQ(f.gcount(), 192); }
     { std::ifstream f(root + "/input/beta.bin", std::ios::binary); ASSERT_TRUE(f.good()); f.read(reinterpret_cast<char*>(beta), 192); ASSERT_EQ(f.gcount(), 192); }
     
-    // TODO: 以下 tilingData 字段基于初始模板的 TilingData 结构。
-    //       修改 TilingData 结构后请更新字段名和赋值：
-    //         参考 op_kernel/layer_norm_v3_tiling_data.h 中的字段定义
-    //         参考 op_host/layer_norm_v3_tiling.cpp 中的 tiling 计算逻辑
-    LayerNormV3TilingData* tilingData = reinterpret_cast<LayerNormV3TilingData*>(tiling);
-    tilingData->totalNum = size;
-    tilingData->blockFactor = size;
-    tilingData->ubFactor = size;
-    
-    // TODO: tilingKey 应与 op_host/layer_norm_v3_tiling.cpp 中 SetTilingKey 设置的值一致
-    ICPU_SET_TILING_KEY(1);
+    LayerNormV3TilingData cfg{4,48,48,64,1e-5f,1};
+    memcpy(tiling,&cfg,sizeof(cfg));
+    ICPU_SET_TILING_KEY(0);
     AscendC::SetKernelMode(KernelMode::AIV_MODE);
     
-    ICPU_RUN_KF((layer_norm_v3<1>), numBlocks, x, gamma, beta, y, mean, rstd, workspace, tiling);
+    ICPU_RUN_KF((layer_norm_v3<0>), numBlocks, x, gamma, beta, y, mean, rstd, workspace, tiling);
     
     // 将动态输出的 packed buffer 拆回 individual buffers
     
@@ -118,4 +110,50 @@ TEST_F(LayerNormV3KernelTest, test_kernel_run)
     AscendC::GmFree(rstd);
     AscendC::GmFree(workspace);
     AscendC::GmFree(tiling);
+}
+
+TEST_F(LayerNormV3KernelTest, differential)
+{
+    if (!std::getenv("LN_CASES")) GTEST_SKIP();
+    const std::string root=std::getenv("LN_CASES");
+    std::ifstream list(root+"/cases.txt");
+    ASSERT_TRUE(list.good());
+    int id, mode, blocks;
+    LayerNormV3TilingData d{};
+    while (list >> id >> mode >> blocks >> d.rows >> d.cols >> d.params >> d.tile >> d.epsilon >> d.repeats) {
+        SCOPED_TRACE(id);
+        std::string dir=root+"/"+std::to_string(id)+"/";
+        size_t xbytes=(mode==0 ? 4 : 2)*d.rows*d.cols;
+        size_t item=(mode==1 || mode==2) ? 2 : 4;
+        size_t stat=mode>=5 ? 2 : item;
+        size_t sizes[]={xbytes,item*d.params,item*d.params,xbytes,stat*d.rows,stat*d.rows,32,sizeof(d)};
+        uint8_t* p[8];
+        for(int i=0;i<8;++i) {
+            p[i]=(uint8_t*)AscendC::GmAlloc(sizes[i]+32);
+            memset(p[i],0x53,sizes[i]+32);
+            if(i<3) {
+                std::ifstream file(dir+std::to_string(i),std::ios::binary);
+                ASSERT_TRUE(file.read((char*)p[i],sizes[i]));
+            }
+        }
+        memcpy(p[7],&d,sizeof(d));
+        AscendC::SetKernelMode(KernelMode::AIV_MODE);
+#define RUN_LN(K) case K: { ICPU_SET_TILING_KEY(K); ICPU_RUN_KF((layer_norm_v3<K>),blocks,p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7]); break; }
+        switch(mode) {
+            RUN_LN(0)
+            RUN_LN(1)
+            RUN_LN(2)
+            RUN_LN(3)
+            RUN_LN(4)
+            RUN_LN(5)
+            RUN_LN(6)
+            default: FAIL();
+        }
+#undef RUN_LN
+        for(int i=0;i<8;i++) {
+            if(i>=3 && i<=5) std::ofstream(dir+std::to_string(i),std::ios::binary).write((char*)p[i],sizes[i]);
+            for(int j=0;j<32;j++) ASSERT_EQ(p[i][sizes[i]+j],0x53);
+            AscendC::GmFree(p[i]);
+        }
+    }
 }
