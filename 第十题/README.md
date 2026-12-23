@@ -13,9 +13,10 @@
 ## 实现思路
 
 - **v4 方案（线上最佳）**：全向量 fp32 计算 + `Axpy` + fp16 网格简化（第二个 `TwoProd`）+ 标量系数。
-- **待提交优化 v3（`work_v3/`）**：
-  - 离线验证（2026-12-23 晚）：新增 `verify/sim_v3_vs_submit.py`，按 fp32 逐位模拟 v3 与 v4 的运算顺序，2000 组随机（C / count / momentum / eps / 数值范围）**0 差异**；`g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel/sync_batch_norm_gather_stats.cpp` 通过。
-  - **尚未提交**：2026-12-23 19:00 左右通过浏览器尝试提交 v3，平台返回 429“当前账号今日提交次数已达上限（50次），请于北京时间 2026-12-24 00:00 后再提交”。配额恢复后执行：先提交 `work_v3`，若 Pass 且分数 > 当前 40.41 则同步 `submit/`+zip；否则立即重交当前 v4 回滚。
+- **v3 尝试未保留（已回滚）**：
+  - 2026-12-24 00:00 配额重置后提交 `work_v3`，submission `6b2bf044cab5116c9ff771c0`，结果 Pass，score 38.79（基准 40.39）。
+  - 已自动重交 v4 回滚：submission `6b2bf143cab5116c9ffa36d9`，结果 Pass，score 39.72。
+  - 详见 `提分记录_v3.md`。
 - **调优记录**：
   - `work_v2`：限制 `tileLen ≤ cNum/8` 导致分数 41.00 → 36.10，已回滚；
   - `work_v3`：离线重排向量调度——按最小依赖深度分层成组发射、4 路 Cast 成组、TwoProd/TwoSum 与
