@@ -20,6 +20,7 @@
 #define MULTILABELMARGINLOSS_H
 
 #include <cstdint>
+#include <type_traits>
 
 #include "kernel_operator.h"
 #include "kernel_tiling/kernel_tiling.h"
@@ -187,13 +188,13 @@ public:
     __aicore__ inline void Process();
 
 private:
-    __aicore__ inline float RowLoss(int32_t c, int32_t k, __ubuf__ uint8_t* xRow, __ubuf__ int32_t* tRow,
+    __aicore__ inline float RowLoss(int32_t c, int32_t k, __ubuf__ float* xRow, __ubuf__ int32_t* tRow,
                                     __ubuf__ int32_t* outRow);
     __aicore__ inline void BatchCopyIn(int64_t r0, int32_t xCnt, int32_t tCnt);
     __aicore__ inline void BatchCopyOut(int64_t r0, int32_t oCnt, int32_t yCnt, int64_t yOff);
 
     TPipe pipe_;
-    TBuf<TPosition::VECCALC> keyBuf_;   // C * float (x 行，排序 key)
+    TBuf<TPosition::VECCALC> xfBuf_;    // 2 字节 dtype：批量 x 的 fp32 解码缓冲（向量 Cast）
     TBuf<TPosition::VECCALC> wtBuf_;    // C * int32 (cnt / 排序权重)
     TBuf<TPosition::VECCALC> posBuf_;   // C * int32 目标/非目标位置索引
     TBuf<TPosition::VECCALC> xBatch_;   // 批量 x
@@ -215,7 +216,7 @@ private:
     int32_t dbytes_ = 4;
     int32_t batchRows_ = 1;
 
-    __ubuf__ float* key_ = nullptr;
+    __ubuf__ float* xf_ = nullptr;
     __ubuf__ int32_t* wt_ = nullptr;
     __ubuf__ int32_t* pos_ = nullptr;
     __ubuf__ uint8_t* xb_ = nullptr;
@@ -257,7 +258,11 @@ __aicore__ inline void MultilabelMarginLoss<T>::Init(GM_ADDR x, GM_ADDR target, 
     const uint32_t xBufBytes = (xRowBytes > BATCH_BUF_BYTES) ? xRowBytes : BATCH_BUF_BYTES;
     const uint32_t tBufBytes = (kRowBytes > BATCH_BUF_BYTES) ? kRowBytes : BATCH_BUF_BYTES;
     const uint32_t oBufBytes = (cBytes > BATCH_BUF_BYTES) ? cBytes : BATCH_BUF_BYTES;
-    pipe_.InitBuffer(keyBuf_, cBytes);
+    if constexpr (sizeof(T) == 2) {
+        pipe_.InitBuffer(xfBuf_, static_cast<uint32_t>(xBufBytes * 2U));
+    } else {
+        pipe_.InitBuffer(xfBuf_, 32U);
+    }
     pipe_.InitBuffer(wtBuf_, cBytes);
     pipe_.InitBuffer(posBuf_, cBytes);
     pipe_.InitBuffer(xBatch_, xBufBytes);
@@ -265,7 +270,7 @@ __aicore__ inline void MultilabelMarginLoss<T>::Init(GM_ADDR x, GM_ADDR target, 
     pipe_.InitBuffer(oBatch_, oBufBytes);
     pipe_.InitBuffer(yBatch_, Y_BUF_BYTES);
 
-    key_ = reinterpret_cast<__ubuf__ float*>(keyBuf_.Get<float>().GetPhyAddr());
+    xf_ = reinterpret_cast<__ubuf__ float*>(xfBuf_.Get<float>().GetPhyAddr());
     wt_ = reinterpret_cast<__ubuf__ int32_t*>(wtBuf_.Get<int32_t>().GetPhyAddr());
     pos_ = reinterpret_cast<__ubuf__ int32_t*>(posBuf_.Get<int32_t>().GetPhyAddr());
     xb_ = reinterpret_cast<__ubuf__ uint8_t*>(xBatch_.Get<T>().GetPhyAddr());
@@ -309,6 +314,13 @@ __aicore__ inline void MultilabelMarginLoss<T>::BatchCopyIn(int64_t r0, int32_t 
         DataCopyPad(tLoc, tGm_[r0 * K_], cpt, padt);
     }
     PipeBarrier<PIPE_ALL>();
+    if constexpr (sizeof(T) == 2) {
+        // 2 字节 dtype：向量 Cast 一次性解成 fp32（与 HalfBitsToFloat / Bf16BitsToFloat 逐位等价），
+        // 消除 RowLoss 单趟里的逐元素标量解码
+        LocalTensor<float> xfLoc = xfBuf_.Get<float>();
+        Cast(xfLoc, xLoc, RoundMode::CAST_NONE, xCnt);
+        PipeBarrier<PIPE_ALL>();
+    }
 }
 
 template <typename T>
@@ -328,7 +340,7 @@ __aicore__ inline void MultilabelMarginLoss<T>::BatchCopyOut(int64_t r0, int32_t
 
 template <typename T>
 __aicore__ inline float MultilabelMarginLoss<T>::RowLoss(int32_t c, int32_t k,
-                                                          __ubuf__ uint8_t* xRow, __ubuf__ int32_t* tRow,
+                                                          __ubuf__ float* xRow, __ubuf__ int32_t* tRow,
                                                           __ubuf__ int32_t* outRow)
 {
     for (int32_t j = 0; j < c; ++j) {
@@ -352,13 +364,11 @@ __aicore__ inline float MultilabelMarginLoss<T>::RowLoss(int32_t c, int32_t k,
     const bool doCalc = (tCount > 0 && oCount > 0);
     const bool direct = doCalc && (tCount <= VEC_TARGET_MAX);
 
-    // fp32 输入时 x 行本身就是连续的 fp32，可直接作为 key 使用（HeapSort 原地重排无副作用）
-    __ubuf__ float* keyp = key_;
+    // x 行已统一为连续 fp32（fp32 输入直接用批内缓冲；2 字节输入由 BatchCopyIn 向量 Cast 解码），
+    // 可直接作为 key 使用（HeapSort 原地重排无副作用）
+    __ubuf__ float* keyp = xRow;
     // pos_ 复用：前 tCount 个 int32 存目标类下标，后 oCount 个槽位按 float 存非目标类 x 值
     __ubuf__ float* posf = reinterpret_cast<__ubuf__ float*>(pos_);
-    if (doCalc && dt_ == 1) {
-        keyp = reinterpret_cast<__ubuf__ float*>(xRow);
-    }
 
     // 单趟：写 is_target 输出 + 拷贝/转换 key + 建目标/非目标分区
     int32_t tIdx = 0;
@@ -369,16 +379,7 @@ __aicore__ inline float MultilabelMarginLoss<T>::RowLoss(int32_t c, int32_t k,
         if (!doCalc) {
             continue;
         }
-        float kv = 0.0f;
-        if (keyp != key_) {
-            kv = reinterpret_cast<const __ubuf__ float*>(xRow)[j];
-        } else if (dt_ == 2) {
-            kv = Bf16BitsToFloat(reinterpret_cast<const __ubuf__ uint16_t*>(xRow)[j]);
-            key_[j] = kv;
-        } else {
-            kv = HalfBitsToFloat(reinterpret_cast<const __ubuf__ uint16_t*>(xRow)[j]);
-            key_[j] = kv;
-        }
+        const float kv = keyp[j];
         if (direct) {
             if (wj > 0) {
                 pos_[tIdx++] = j;
@@ -459,8 +460,13 @@ __aicore__ inline void MultilabelMarginLoss<T>::Process()
         BatchCopyIn(r0, rows * c, rows * k);
         for (int32_t i = 0; i < rows; ++i) {
             __ubuf__ int32_t* outRow = ob_ + static_cast<int64_t>(i) * c;
-            const float loss = RowLoss(c, k, xb_ + static_cast<int64_t>(i) * c * dbytes_,
-                                       tb_ + static_cast<int64_t>(i) * k, outRow);
+            __ubuf__ float* xRowF;
+            if constexpr (sizeof(T) == 2) {
+                xRowF = xf_ + static_cast<int64_t>(i) * c;
+            } else {
+                xRowF = reinterpret_cast<__ubuf__ float*>(xb_ + static_cast<int64_t>(i) * c * dbytes_);
+            }
+            const float loss = RowLoss(c, k, xRowF, tb_ + static_cast<int64_t>(i) * k, outRow);
             if (red_ == 0) {
                 if (dt_ == 1) {
                     reinterpret_cast<__ubuf__ float*>(yb_)[i] = loss;
