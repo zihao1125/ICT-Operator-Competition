@@ -34,6 +34,7 @@ using namespace AscendC;
 constexpr int32_t BATCH_BUF_BYTES = 16384;  // x / target / is_target 批量缓冲各 32KB
 constexpr int32_t Y_BUF_BYTES = 4096;       // y 批量写出缓冲
 constexpr int32_t VEC_TARGET_MAX = 24;      // 目标类数不超过该阈值时走直算公式
+constexpr int32_t VEC_CHUNK = 1024;         // 直算向量化分块（fp32，4KB 累加缓冲）
 
 __aicore__ inline float HalfBitsToFloat(uint16_t h)
 {
@@ -195,6 +196,7 @@ private:
 
     TPipe pipe_;
     TBuf<TPosition::VECCALC> xfBuf_;    // 2 字节 dtype：批量 x 的 fp32 解码缓冲（向量 Cast）
+    TBuf<TPosition::VECCALC> accBuf_;   // 直算向量化累加缓冲（VEC_CHUNK * fp32）
     TBuf<TPosition::VECCALC> wtBuf_;    // C * int32 (cnt / 排序权重)
     TBuf<TPosition::VECCALC> posBuf_;   // C * int32 目标/非目标位置索引
     TBuf<TPosition::VECCALC> xBatch_;   // 批量 x
@@ -263,6 +265,7 @@ __aicore__ inline void MultilabelMarginLoss<T>::Init(GM_ADDR x, GM_ADDR target, 
     } else {
         pipe_.InitBuffer(xfBuf_, 32U);
     }
+    pipe_.InitBuffer(accBuf_, static_cast<uint32_t>(VEC_CHUNK) * 4U);
     pipe_.InitBuffer(wtBuf_, cBytes);
     pipe_.InitBuffer(posBuf_, cBytes);
     pipe_.InitBuffer(xBatch_, xBufBytes);
@@ -367,12 +370,15 @@ __aicore__ inline float MultilabelMarginLoss<T>::RowLoss(int32_t c, int32_t k,
     // x 行已统一为连续 fp32（fp32 输入直接用批内缓冲；2 字节输入由 BatchCopyIn 向量 Cast 解码），
     // 可直接作为 key 使用（HeapSort 原地重排无副作用）
     __ubuf__ float* keyp = xRow;
-    // pos_ 复用：前 tCount 个 int32 存目标类下标，后 oCount 个槽位按 float 存非目标类 x 值
+    // pos_ 复用为 fp32 缓冲：直算路径下从偏移 0 起存非目标类 x 值（保证向量对齐）
     __ubuf__ float* posf = reinterpret_cast<__ubuf__ float*>(pos_);
+    // 目标类的 base = 1 - x[l] 与权重 wf = cnt[l] 存标量栈数组（tCount <= VEC_TARGET_MAX）
+    float baseA[VEC_TARGET_MAX];
+    float wfA[VEC_TARGET_MAX];
 
-    // 单趟：写 is_target 输出 + 拷贝/转换 key + 建目标/非目标分区
+    // 单趟：写 is_target 输出 + 拆出目标类 (base, wf) / 非目标类 x 值
     int32_t tIdx = 0;
-    int32_t oIdx = tCount;
+    int32_t oIdx = 0;
     for (int32_t j = 0; j < c; ++j) {
         const int32_t wj = wt_[j];
         outRow[j] = wj;
@@ -382,7 +388,9 @@ __aicore__ inline float MultilabelMarginLoss<T>::RowLoss(int32_t c, int32_t k,
         const float kv = keyp[j];
         if (direct) {
             if (wj > 0) {
-                pos_[tIdx++] = j;
+                baseA[tIdx] = 1.0f - kv;
+                wfA[tIdx] = static_cast<float>(wj);
+                ++tIdx;
             } else {
                 posf[oIdx++] = kv;
             }
@@ -392,16 +400,43 @@ __aicore__ inline float MultilabelMarginLoss<T>::RowLoss(int32_t c, int32_t k,
     float loss = 0.0f;
     if (doCalc) {
         if (direct) {
+            // 直算路径向量化：对每个目标类 q，acc += max(0, nf + base[q]) * wf[q]
+            // （nf = 非目标类 x 值向量，位于 posBuf_ 起始；按 VEC_CHUNK 分块累加，剩最后标量求和）
+            LocalTensor<float> nfLoc = posBuf_.Get<float>();
+            LocalTensor<float> tmpLoc = wtBuf_.Get<float>();   // wt_ 计数已消费完，复用为临时向量
+            LocalTensor<float> accLoc = accBuf_.Get<float>();
+            SetFlag<HardEvent::S_V>(EVENT_ID0);
+            WaitFlag<HardEvent::S_V>(EVENT_ID0);               // 标量写入 posf/baseA/wfA 后再进向量单元
             float sum = 0.0f;
-            for (int32_t q = 0; q < tCount; ++q) {
-                const int32_t l = pos_[q];
-                const float base = 1.0f - keyp[l];
-                const float wf = static_cast<float>(wt_[l]);
-                for (int32_t p = 0; p < oCount; ++p) {
-                    const float d = posf[tCount + p] + base;
-                    if (d > 0.0f) {
-                        sum += d * wf;
-                    }
+            for (int32_t s = 0; s < oCount; s += VEC_CHUNK) {
+                const int32_t rem = oCount - s;
+                const int32_t clen = (rem < VEC_CHUNK) ? rem : VEC_CHUNK;
+                LocalTensor<float> nfChunk = nfLoc[s];
+                Adds(accLoc, nfChunk, baseA[0], clen);
+                PipeBarrier<PIPE_V>();
+                Maxs(accLoc, accLoc, 0.0f, clen);
+                PipeBarrier<PIPE_V>();
+                Muls(accLoc, accLoc, wfA[0], clen);
+                PipeBarrier<PIPE_V>();
+                for (int32_t q = 1; q < tCount; ++q) {
+                    Adds(tmpLoc, nfChunk, baseA[q], clen);
+                    PipeBarrier<PIPE_V>();
+                    Maxs(tmpLoc, tmpLoc, 0.0f, clen);
+                    PipeBarrier<PIPE_V>();
+                    Muls(tmpLoc, tmpLoc, wfA[q], clen);
+                    PipeBarrier<PIPE_V>();
+                    Add(accLoc, accLoc, tmpLoc, clen);
+                    PipeBarrier<PIPE_V>();
+                }
+                SetFlag<HardEvent::V_S>(EVENT_ID0);
+                WaitFlag<HardEvent::V_S>(EVENT_ID0);
+                __ubuf__ float* accp = reinterpret_cast<__ubuf__ float*>(accLoc.GetPhyAddr());
+                for (int32_t p = 0; p < clen; ++p) {
+                    sum += accp[p];
+                }
+                if (s + VEC_CHUNK < oCount) {
+                    SetFlag<HardEvent::S_V>(EVENT_ID0);
+                    WaitFlag<HardEvent::S_V>(EVENT_ID0);
                 }
             }
             loss = sum / static_cast<float>(c);
