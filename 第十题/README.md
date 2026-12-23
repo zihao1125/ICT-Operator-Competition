@@ -25,6 +25,10 @@
   - 2026-12-24 00:00 配额重置后提交 `work_v3`，submission `6b2bf044cab5116c9ff771c0`，结果 Pass，score 38.79（基准 40.39）。
   - 已自动重交 v4 回滚：submission `6b2bf143cab5116c9ffa36d9`，结果 Pass，score 39.72。
   - 详见 `提分记录_v3.md`。仅做调度重排未带来收益（波动范围内偏慢），已作为反例保留。
+- **work_v5 尝试未保留（已回滚）**：
+  - 2026-12-24 01:24 提交 `work_v5`（移除 Process 内全部 `PipeBarrier<PIPE_V>()`，仅保留 3 处 `PIPE_ALL` 与 V_MTE3 事件），submission `6b2c03a6cab5116c9f290aac`，结果 Pass 50/50，但可见用时 6.197/5.900/5.963/5.904/5.944（分数 40.14 < 41.64）。
+  - 已立即重交 `SyncBatchNormGatherStats_submit/`（v4）回滚：submission `6b2c047bcab5116c9f2b1bcc`，Pass 50/50，可见用时 6.267/5.983/5.897/5.873/5.857，分数 40.73（同代码波动，submit 仍为最高分代码 v4）。结论：同流水线 RAW 由硬件保序，删 `PIPE_V` 屏障无收益且该时段平台整体偏慢。
+  - 源码保留在 `work_v5/` 作反例存档。
 - **调优记录**：
   - `work_v2`：限制 `tileLen ≤ cNum/8` 导致分数 41.00 → 36.10，已回滚；
   - `work_v3`：离线重排向量调度——按最小依赖深度分层成组发射、4 路 Cast 成组、TwoProd/TwoSum 与
@@ -41,7 +45,7 @@
 | `SyncBatchNormGatherStats_submit/` | 最终提交工程（= `work_v4/`，41.64） |
 | `SyncBatchNormGatherStats_submit_bak_3972/` | 旧 v4 备份（39.72 回滚点） |
 | `SyncBatchNormGatherStats_submit.zip` | 提交包快照 |
-| `work_v2/` ~ `work_v4/` | 实验副本（v2/v3 已回滚，v4 为当前线上最佳） |
+| `work_v2/` ~ `work_v5/` | 实验副本（v2/v3/v5 已回滚；v4 为当前线上最佳） |
 | `ref/` | 官方参考实现与 `docs_aclnnSyncBatchNormGatherStats.md` 文档 |
 | `template/`、`template.zip` | 平台原始模板 |
 | `tree.json`、`verify/` | 参考仓库结构索引；`verify/sim_v3_vs_submit.py` 为 v3/v4 逐位对拍，`verify/stub/` 为桩头文件 |

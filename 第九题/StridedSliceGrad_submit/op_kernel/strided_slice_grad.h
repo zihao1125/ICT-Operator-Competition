@@ -67,6 +67,8 @@ public:
 private:
     __aicore__ inline void LoadSpec(const GlobalTensor<int32_t>& gm32, const GlobalTensor<int64_t>& gm64,
                                     int64_t count, bool is64, int64_t* out);
+    __aicore__ inline void IssueSpecDma(int64_t count, bool is64, const GlobalTensor<int32_t>& gm32, int32_t wordOff);
+    __aicore__ inline void ReadSpecUb(int32_t wordOff, int64_t count, bool is64, int64_t* out);
     __aicore__ inline void CopyGmToUb(const LocalTensor<T>& dst, const GlobalTensor<T>& src, int64_t off, int32_t cnt);
     __aicore__ inline void CopyUbToGm(const GlobalTensor<T>& dst, int64_t off, const LocalTensor<T>& src, int32_t cnt);
     __aicore__ inline void ZeroOutput(int64_t yNumel);
@@ -78,6 +80,7 @@ private:
     TPipe pipe_;
     TBuf<TPosition::VECCALC> dyBuf_;
     TBuf<TPosition::VECCALC> yBuf_;
+    TBuf<TPosition::VECCALC> specBuf_;   // 4 路规格张量并行 DMA 预取缓冲（shape/begin/end/strides）
 
     GlobalTensor<int32_t> shapeGm_;
     GlobalTensor<int32_t> beginGm_;
@@ -138,6 +141,7 @@ __aicore__ inline void StridedSliceGrad<T>::Init(GM_ADDR shape, GM_ADDR begin, G
     }
     pipe_.InitBuffer(dyBuf_, static_cast<uint32_t>(tileElems_) * static_cast<uint32_t>(sizeof(T)));
     pipe_.InitBuffer(yBuf_, static_cast<uint32_t>(tileElems_) * static_cast<uint32_t>(sizeof(T)));
+    pipe_.InitBuffer(specBuf_, 1024U);
 }
 
 template <typename T>
@@ -159,6 +163,49 @@ __aicore__ inline void StridedSliceGrad<T>::LoadSpec(const GlobalTensor<int32_t>
     } else {
         for (int64_t i = 0; i < n; ++i) {
             out[i] = static_cast<int64_t>(gm32.GetValue(static_cast<uint32_t>(i)));
+        }
+    }
+}
+
+template <typename T>
+__aicore__ inline void StridedSliceGrad<T>::IssueSpecDma(int64_t count, bool is64,
+                                                         const GlobalTensor<int32_t>& gm32, int32_t wordOff)
+{
+    int64_t n = count;
+    if (n > MAX_AXES) {
+        n = MAX_AXES;
+    }
+    if (n <= 0) {
+        return;
+    }
+    LocalTensor<int32_t> sb = specBuf_.Get<int32_t>();
+    const uint32_t bytes = static_cast<uint32_t>(n * (is64 ? 8 : 4));
+    DataCopyExtParams cp{1U, bytes, 0U, 0U, 0U};
+    DataCopyPadExtParams<int32_t> pad{};
+    DataCopyPad(sb[wordOff], gm32[0], cp, pad);
+}
+
+template <typename T>
+__aicore__ inline void StridedSliceGrad<T>::ReadSpecUb(int32_t wordOff, int64_t count, bool is64, int64_t* out)
+{
+    int64_t n = count;
+    if (n > MAX_AXES) {
+        n = MAX_AXES;
+    }
+    if (n <= 0) {
+        return;
+    }
+    LocalTensor<int32_t> sb = specBuf_.Get<int32_t>();
+    __ubuf__ int32_t* p = reinterpret_cast<__ubuf__ int32_t*>(sb.GetPhyAddr()) + wordOff;
+    if (is64) {
+        for (int64_t i = 0; i < n; ++i) {
+            const uint32_t lo = static_cast<uint32_t>(p[2 * i]);
+            const uint32_t hi = static_cast<uint32_t>(p[2 * i + 1]);
+            out[i] = static_cast<int64_t>(static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32));
+        }
+    } else {
+        for (int64_t i = 0; i < n; ++i) {
+            out[i] = static_cast<int64_t>(p[i]);
         }
     }
 }
@@ -439,7 +486,13 @@ __aicore__ inline void StridedSliceGrad<T>::Process()
     for (int32_t i = 0; i < MAX_AXES; ++i) {
         specVals[i] = 0;
     }
-    LoadSpec(shapeGm_, shapeGm64_, r, t->shapeIsInt64 != 0, specVals);
+    // 4 路规格张量并行 DMA 预取（一次 GM 往返），再在 UB 内按标量解析
+    IssueSpecDma(r, t->shapeIsInt64 != 0, shapeGm_, 0);
+    IssueSpecDma(m, t->beginIsInt64 != 0, beginGm_, 64);
+    IssueSpecDma(m, t->endIsInt64 != 0, endGm_, 128);
+    IssueSpecDma(m, t->stridesIsInt64 != 0, stridesGm_, 192);
+    PipeBarrier<PIPE_ALL>();
+    ReadSpecUb(0, r, t->shapeIsInt64 != 0, specVals);
     int64_t dims[MAX_AXES];
     for (int32_t i = 0; i < r; ++i) {
         dims[i] = specVals[i];
@@ -453,9 +506,9 @@ __aicore__ inline void StridedSliceGrad<T>::Process()
         endv[i] = 0;
         str[i] = 1;
     }
-    LoadSpec(beginGm_, beginGm64_, m, t->beginIsInt64 != 0, beg);
-    LoadSpec(endGm_, endGm64_, m, t->endIsInt64 != 0, endv);
-    LoadSpec(stridesGm_, stridesGm64_, m, t->stridesIsInt64 != 0, str);
+    ReadSpecUb(64, m, t->beginIsInt64 != 0, beg);
+    ReadSpecUb(128, m, t->endIsInt64 != 0, endv);
+    ReadSpecUb(192, m, t->stridesIsInt64 != 0, str);
 
     // ---------- 2. 输出 shape / 步长 ----------
     int64_t yStride[MAX_AXES];
