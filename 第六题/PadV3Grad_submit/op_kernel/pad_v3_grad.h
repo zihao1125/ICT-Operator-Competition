@@ -331,29 +331,50 @@ __aicore__ inline void PadV3Grad<T>::CopyConstant()
         return;
     }
     const int64_t rows = t_->yNumel / yLast;
+    const int64_t blk = static_cast<int64_t>(GetBlockIdx());
+    const int64_t bnum = static_cast<int64_t>(GetBlockNum());
+    int64_t r0 = 0;
+    int64_t r1 = rows;
+    if (bnum > 1) {
+        r0 = (rows * blk) / bnum;
+        r1 = (rows * (blk + 1)) / bnum;
+    }
+    if (r0 >= r1) {
+        return;
+    }
+
     int64_t xStride[MAX_RANK];
     xStride[r - 1] = 1;
     for (int32_t d = r - 2; d >= 0; --d) {
         xStride[d] = xStride[d + 1] * t_->xDims[d + 1];
     }
-    int64_t xRow = front_[r - 1];
-    for (int32_t d = 0; d < r - 1; ++d) {
-        xRow += front_[d] * xStride[d];
-    }
     int64_t coord[MAX_RANK];
     for (int32_t d = 0; d < MAX_RANK; ++d) {
         coord[d] = 0;
     }
+    // 起始行 r0 分解为外维多维坐标（行主序）
+    int64_t rr = r0;
+    for (int32_t d = r - 2; d >= 0; --d) {
+        coord[d] = rr % t_->yDims[d];
+        rr /= t_->yDims[d];
+    }
+    int64_t xRow = front_[r - 1];
+    for (int32_t d = 0; d < r - 1; ++d) {
+        xRow += (front_[d] + coord[d]) * xStride[d];
+    }
+
     const int32_t dbytes = static_cast<int32_t>(sizeof(T));
     int32_t chunk = X_TILE_BYTES / dbytes;
     if (chunk < 1) {
         chunk = 1;
     }
+
     int64_t runX = xRow;
-    int64_t runY = 0;
+    int64_t runY = r0 * yLast;
     int64_t runLen = yLast;
     LocalTensor<T> ub = xBuf_.Get<T>();
-    for (int64_t k = 1; k < rows; ++k) {
+
+    for (int64_t k = r0 + 1; k < r1; ++k) {
         // 外维里程表 +1（内维在 y 行内已走完）
         int64_t nxt = xRow;
         for (int32_t d = r - 2; d >= 0; --d) {
@@ -405,6 +426,7 @@ __aicore__ inline void PadV3Grad<T>::CopyConstant()
         WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
     }
 }
+
 /* ---------------- 非 constant 模式：单个 tile 的 x 扫描累加 ---------------- */
 template <typename T>
 __aicore__ inline void PadV3Grad<T>::AdvanceOuter(int32_t r, int64_t& destBase, int64_t* coord, int64_t* mapv,

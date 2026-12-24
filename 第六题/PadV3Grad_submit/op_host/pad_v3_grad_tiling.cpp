@@ -164,18 +164,30 @@ static ge::graphStatus PadV3GradTilingFunc(gert::TilingContext* context)
         tiling->xDims[i] = xDims[i];
         tiling->yDims[i] = yDims[i];
     }
-    // 多核：非 constant 模式按 y 线性分块（tile）切分（tile 由 kernel 按核数均分/变小），各核写互不相交的 tile；
-    // constant 模式暂保持单核。
+    // 多核：非 constant 模式按 y 线性分块（tile）切分（tile 由 kernel 按核数均分），各核写互不相交的 tile；
+    // constant 模式按 y 行切分（行段互不相交，与 kernel 的 r0/r1 均分一致）。
     uint32_t blockDim = 1U;
-    if (mode != 0 && yNumel > 0) {
+    if (yNumel > 0) {
         int64_t coreNum = 1;
         (void)GetPlatformInfo(context, coreNum);
         int64_t blocks = coreNum;
         if (blocks > MAX_BLOCKS) {
             blocks = MAX_BLOCKS;
         }
-        if (blocks > yNumel) {
-            blocks = yNumel;
+        if (mode != 0) {
+            if (blocks > yNumel) {
+                blocks = yNumel;
+            }
+        } else {
+            const int64_t yLast = yDims[rank > 0 ? rank - 1 : 0];
+            if (yLast <= 0 || yNumel % yLast != 0) {
+                blocks = 1;
+            } else {
+                const int64_t rows = yNumel / yLast;
+                if (blocks > rows) {
+                    blocks = rows;
+                }
+            }
         }
         if (blocks < 1) {
             blocks = 1;

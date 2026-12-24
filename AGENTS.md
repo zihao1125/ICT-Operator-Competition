@@ -61,7 +61,7 @@ git push
 - 第 2、3 题源码已归档在 `第二题/`、`第三题/`，分别与线上最新通过提交（`6b27f11a...`、`6b27f6f8...`）对应；第 7 题仍无源码。
 - **第 2 题重交注意**：模板不含 `op_host/confusion_transpose_d_shape.h`（代码 `#include` 了它）；通过 API 重交时 `files` 必须额外包含该自定义头文件，否则 Compile Error。2026-12-24 02:01 已按此重交 Pass 39.53（id `6b2c0c75cab5116c9f3e21c5`，ID 2157405）。
 - 所有 `work_*` 实验目录、`.workbuddy/memory/` 历史日志均为存档，**不要删除**。
-- 本地 `submit/` 已与线上最佳同步：`第五题/MultilabelMarginLoss_submit/` = `work_v18/`（28.12~28.48，对齐窗口全向量化）；`第六题/PadV3Grad_submit/` = `work_v11/`（28.01，均衡小 tile + 行级跳过 + 8 核）；`第九题/StridedSliceGrad_submit/` = `work_v10/`（39.15，v9 备份 `_bak_3878/`）。改动前仍应先用 API 或 `verify/` 比对。
+- 本地 `submit/` 已与线上最佳同步：`第五题/MultilabelMarginLoss_submit/` = `work_v18/`（28.12~28.48，对齐窗口全向量化）；`第六题/PadV3Grad_submit/` = `work_v12/`（28.04，均衡小 tile + 行级跳过 + 8 核 + constant 按行多核）；`第九题/StridedSliceGrad_submit/` = `work_v10/`（39.15，v9 备份 `_bak_3878/`）。改动前仍应先用 API 或 `verify/` 比对。
 - 第 5 题 `work_v11` 建立在 `work_v7`/`work_v9` 的批量 DMA 路径上，而 `work_v9` 线上出现过隐藏测试点 WA（可见 5/5 Pass，整体 Wrong Answer；补 `PipeBarrier` 无效）；未定位前**不要提交**批量 DMA 版本。
 
 ## 5. 提分与回滚规则（强制，任何 AI 必须遵守）
@@ -100,7 +100,7 @@ git push
 | 3 | CTCLossV2 | 26.65 | Pass | `第三题/CTCLossV2_submit/`（= 线上 id `6b27f6f885ad43bbe0d79ca9`） |
 | 4 | LayerNormV3 | 33.57 | Pass | 线上最新为队友 `ltzrq1220` 提交（id `6b2b7771cab5116c9fcd06f7`，源码不可见）；归档通过版本 33.46 在 `第四题/LayerNormV3_submit/`，**不要动线上** |
 | 5 | MultilabelMarginLoss | 28.48 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v18/`，线上最新 id `6b2c8c0ccab5116c9f2ff154`，ID 2161634 回滚重交；v18 首测 28.12/回滚 28.48；v16 备份 `_submit_v16/`，v14 备份 `_submit_v14/`，v13 备份 `_submit_v13/`，v12 备份 `_submit_v12/`，v11 备份 `_submit_v11/`，v8 备份 `_submit_v8/`） |
-| 6 | PadV3Grad | 28.01 | Pass | `第六题/PadV3Grad_submit/`（= `work_v11/`，均衡小 tile + 行级跳过 + 8 核，id `6b2cb100cab5116c9f8ad2fc`，ID 2164803；v8 备份 `PadV3Grad_submit_v8/`（24.21）；v6/v5/v3 备份 `_submit_v6/`、`_submit_v5/`、`_submit_v3/`；`work_v9` 为 X_TILE_BYTES=65536 候选未提分，`work_v10`/`work_tle_skip_a` 为 TLE 反例） |
+| 6 | PadV3Grad | 28.04 | Pass | `第六题/PadV3Grad_submit/`（= `work_v12/`，均衡小 tile + 行级跳过 + 8 核 + constant 按行多核，id `6b2cb3c3cab5116c9f9223b9`；v11 备份 `PadV3Grad_submit_v11/`（28.01）；v8 备份 `PadV3Grad_submit_v8/`（24.21）；v13 整行快路径反例 27.85 已回滚；v9/v10 TLE 反例） |
 | 7 | PReluGradUpdate | 54.58 | Pass | 队友提交，本工作区无源码，**不要动** |
 | 8 | QuantUpdateScatter | 47.69 | Pass | `第八题/QuantUpdateScatter_submit/`（= `work_v9/`，id `6b2bff35cab5116c9f1e4a24`；39.63 备份 `_submit_bak_3963/`；`work_v8` 为 V_MTE3 事件导致隐藏 TLE 的反例） |
 | 9 | StridedSliceGrad | 39.15 | Pass | `第九题/StridedSliceGrad_submit/`（= `work_v10/`，线上 id 2157183 / `6b2c0983cab5116c9f370404`；备份 `_bak_3878/`、`_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
@@ -115,5 +115,6 @@ git push
 - 第八题经验：`SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)` 在 `ProcessFastPipelined` 路径上会导致隐藏用例 TLE，改用 `PipeBarrier<PIPE_ALL>` 即 50/50 通过；后续该题不轻易用 V_MTE3 事件。第六题 `work_v8` 用细粒度事件（MTE2_S/MTE2_V/V_S/S_V/V_MTE3/S_MTE3）替换 PIPE_ALL，线上 Pass 24.21。
 - 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71，**v12 合并屏障 26.84 → v13（2 字节 dtype 向量 Cast 解码）27.42 → v14（直算向量化累加）27.60/27.78 → v16（阈值 64）27.82/27.91**；`work_v15`、`work_v17`（去 PIPE_V 屏障）反例均已回滚；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。
 - **计分公式**（CANNJudge 文档）：测试点得分 = 100/(1+ln(耗时/TBest)/ln(1.5))，题目得分为含隐藏测试点（45/50）的平均；TBest 动态刷新 → 同代码两次提交分数可差 ±0.2；可见 5 点仅约 10% 权重，提分应针对大尺寸/多目标类隐藏用例。
+- **第 6 题 28.04（`work_v12`，13:48）**：v11 + constant 按行多核；`work_v13` 整行分区间快路径因逐元素判定开销 & 小用例少整行 → 27.85 已回滚（`verify/sim_v13.py` 0 失配，逻辑无误，纯性能反例）。
 - **第 6 题新最高 28.01（`work_v11`，13:45）**：非 constant 改「均衡小 tile + 行级跳过 + 8 核」；可见 5 点略慢（7.4/7.6/7.3/7.6/7.3µs）但隐藏 45 点大增，24.21 → **28.01**。**TLE 教训**：多核 kernel 不能有空闲核——block 提前退出会留下 `LoadPaddings` 预取的 `MTE2_S/MTE2_V` 事件与在途 DMA 没人 `WaitFlag`（v9/v10 tc5 `cpu_timeout`）；tile 必须按比例均分保证每核非空，或空闲核显式 drain。constant 多核仍可继续尝试（v12）。
 - 第 6 题 `work_v7`（首 tile `Duplicate` 提前到 `LoadPaddings` 并行 + 省一次 `PIPE_ALL`）线上 Pass 23.88，未超 23.91 已回滚；`work_v7/` 留作反例存档，不要再提交该版本。**现最高为 `work_v11`（28.01；`work_v8` 24.21 仅作备份 `PadV3Grad_submit_v8/`）**。**v9/v10**（小 tile + 行级跳过 + 多核：`blockDim=min(coreNum,8,yNumel)`、`tileCap=ceil(yNumel/(bnum*k))`、`ScatterTile` 逐行判断是否与 tile 相交并整行跳过 + `AdvanceOuter`；v9 另含 constant 按行多核）在可见 **tc5 均 Time Limit Exceeded（cpu_timeout）**，两次均已回滚 v8；`verify/sim_v9.py` 与 C++ 独立镜像 `_q6_cmirror.cpp`（2 万组随机形状）证明新循环逻辑正确且会终止 → TLE 原因未定位（疑新多核/tile 组合或事件/缓冲交互），`work_tle_skip_a/`（= 非 constant 改动 + constant 按行多核）、`work_v10/`（= 仅非 constant 改动）留作反例；`work_v9/` 为另一会话的 X_TILE_BYTES=65536 候选（Pass 50/50 未提分，已回滚存档）。
