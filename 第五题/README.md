@@ -42,7 +42,8 @@
     - P0（`Process` 开头直接 return，只跑 entry+tiling 拷贝+Init）：tc1 = **3.90µs**；
     - P0b（entry 里 `GET_TILING_DATA_WITH_STRUCT` 之后、`Init` 之前 return）：tc1 = **3.45µs** → **`Init`（9 次 `InitBuffer`+4 次 `SetGlobalBuffer`）约 0.45µs**，tiling 拷贝+entry ≈ 0.34µs（TBest tc1 = 3.11µs）；
     - P1（跳过 `RowLoss`）：tc1 = **4.30µs** → 全部 DMA+屏障+批循环 ≈ 0.40µs；**`RowLoss` ≈ 2.0µs（tc1）**。
-  - **v22（待测）**：v18 + 合并缓冲把 `InitBuffer` 从 9 次降到 3 次（float 组 `fBuf_`: xf|acc|red|tmp；int32 组 `iBuf_`: wt|tBatch|oBatch；T 组 `xBuf_`: xBatch|yBatch），变量改为成员 `LocalTensor`，各段 32B 对齐取整，预期回收约 0.2~0.3µs 固定开销。`work_v22/`。
+  - **v23（未采纳，Runtime Error，已回滚）**：v18 + mean/sum 在 `N>=2` 按行多核（`blockDim=min(N,coreNum,8)`，workspace 512B：0..255B 软同步 flag、256..287B 各核部分和），循环结束后各核先清零自己 32B flag 块并写部分和，再调 **软件 `SyncAll<true>(gmWorkspace, ubWorkspace, usedCores)`**（`KERNEL_TYPE_AIV_ONLY` 下硬同步会卡死，软同步是文档给出的纯 Vector 方案），0 号核读回归约。可见 tc1 直接 **Runtime Error**（`ACL error 507057` = `ACL_ERROR_RT_SUSPECT_REMOTE_ERROR`，含义为对端/当前 Device 内存访问越界；换 70s 左右报错，也可能是同步等不到全部核后超时）。`work_v23/` 留作反例。**待查**：软同步要求 `gmWorkspace` 初始化为全 0（文档：每个核初始化全部 `GetBlockNum()*32B`；我们只清了自己的 32B 块）、`ubWorkspace ≥ GetBlockNum()*32B`（已给 256B），或 flag 布局/同步前屏障仍有问题。
+  - **v22（未采纳，已回滚）**：v18 + 合并缓冲把 `InitBuffer` 从 9 次降到 3 次（float 组 `fBuf_`: xf|acc|red|tmp；int32 组 `iBuf_`: wt|tBatch|oBatch；T 组 `xBuf_`: xBatch|yBatch），变量改为成员 `LocalTensor`，各段 32B 对齐取整。线上 Pass **28.21**（ID 2161625；6.143/5.457/6.777/6.237/7.960），与 v18 持平 → 回滚 v18。**说明 `InitBuffer` 次数不是 Init 0.45µs 的主因**（可能是 `TPipe` 构造 / `SetGlobalBuffer` / kernel prologue）。`work_v22/` 留作反例。
 - 离线验证：`verify/sim_v2.py` / `sim_v11.py` 逐用例对拍，0 失配（最大误差 ~1e-5 量级）。
 
 ## 目录导航

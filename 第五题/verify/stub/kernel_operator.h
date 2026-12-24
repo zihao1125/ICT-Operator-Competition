@@ -177,3 +177,6 @@ enum class KERNEL_TASK_TYPE_ENUM { KERNEL_TYPE_AIV_ONLY, KERNEL_TYPE_MIX_AIC_1_2
 #endif
 
 __aicore__ inline void SyncAll() {}
+template <bool isAIVOnly = true>
+__aicore__ inline void SyncAll(const AscendC::GlobalTensor<int32_t>& gm, const AscendC::LocalTensor<int32_t>& ub, int32_t usedCores = 0)
+{ (void)gm; (void)ub; (void)usedCores; }
