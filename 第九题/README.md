@@ -13,6 +13,7 @@
 
 ## 实现思路
 
+- **`work_v11` 反例（Pass 38.82，已回滚）**：`TILE_BYTES` 继续加大到 94208（2×92KB + 1KB = 189440B），可见用时 6.617/5.637/5.197/5.780/5.530 全面变慢，分数 39.15 → 38.82（−0.33）；已重交 `work_v10` 回滚。结论：90112 是本题 UB 分块的最优点，继续加大只会增加清零/搬运粒度与缓存压力。
 - **`work_v10`（当前线上最佳，39.15）**：仅把 `TILE_BYTES` 从 65536 提到 90112（2×88KB 数据缓冲 + 1KB `specBuf` < 192KB UB），使同批 dy 预取与 `dyNumel ≤ tileElems_` 的 UB 直写快路径覆盖更大用例、并减少大 shape 的 ZeroOutput/CopyRange 分块轮数；可见用时 6.513/5.443/4.987/5.460/5.280（v9 为 6.750/5.697/5.213/5.737/5.504），38.78 → **39.15**（+0.37，50/50 通过）。
 - **`work_v9`（38.78，已并入 submit 后被 v10 覆盖）**：在 v8 基础上把步长散点分支的逐元素两次 `PipeBarrier<PIPE_ALL>` 换成 `dyBuf_/yBuf_` 双缓冲 + `MTE2_MTE3/MTE3_MTE2` 事件流水（与 `CopyRangeBuffered` 同款）；可见用时 6.750/5.697/5.213/5.737/5.504，分数 38.78（较 v8 38.70 微增，时间差异主要受平台负载影响，步长分支对可见点无影响）。
 - **`work_v8`（38.70，已并入 submit）**：在 v5 基础上把整块 `dy`（当 `dyNumel ≤ tileElems`）与 4 路规格 DMA 同批 MTE2 预取到 `dyBuf_`（与标量 dense spec 解析重叠）；清零 DMA 改为 `SetFlag<MTE3_S>(EVENT_ID0)` 不阻塞，待 dense spec 解析完、散射写 y 前再 `WaitFlag`（清零写回与标量解析重叠）；`CopyRangeBuffered` 增加 UB 快路径：`srcOff` 32B 对齐时直接从 `dyBuf_` 的 32B 对齐偏移 `DataCopyPad` 写出到 y（省掉临界路径上一次 GM 读）；`K==0` 路径也直接用预取的 dy。可见用时 7.444/6.257/5.883/6.500/5.923 → 7.097/5.930/5.407/5.947/5.657（v5，36.13）→ **6.553/5.560/5.027/5.527/5.147**（v8，38.70，+2.57，50/50 通过）。
@@ -45,6 +46,7 @@
 | `work_v8/` | v5 + dy 整块预取 + UB 直接写出（38.70） |
 | `work_v9/` | v8 + 步长散点事件流水（38.78，备份于 `_bak_3878/`） |
 | `work_v10/` | = 当前 submit（v9 + `TILE_BYTES=90112`，39.15） |
+| `work_v11/` | `TILE_BYTES=94208` 反例（Pass 38.82，未提分已回滚） |
 | `code/` | 平台初始模板 |
 | `ref/` | TensorFlow `StridedSliceGrad` 参考实现（`tf_strided_slice_op*.cc` 等）及算子索引 json |
 | `verify/sim.py`、`verify/stub/` 等 | 离线对拍与语法自检 |

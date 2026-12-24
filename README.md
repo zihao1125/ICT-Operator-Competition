@@ -129,3 +129,5 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
 各题 `ref/`、`参考资料_*` 下的内容来自 CANN / TensorFlow 等开源项目的官方实现或公开文档，版权归原项目所有，仅作学习参考；其余为本团队参赛代码。
 
 - **2026-12-24 11:13 状态（本会话同步）**：第 9 题 `work_v10`（`TILE_BYTES` 65536 → 90112，2×88KB 数据 + 1KB specBuf）线上 Pass 50/50 **39.15**（v9 38.78 → +0.37，可见 6.513/5.443/4.987/5.460/5.280），已备份 v9 为 `StridedSliceGrad_submit_bak_3878/` 并同步 `submit/`、`submit.zip`、第九题 README 与 AGENTS 基线；第 2 题 `work_v1` 编译错误根因确认为在线工程缺少自定义头 `op_host/confusion_transpose_d_shape.h`（本会话 7 文件提交脚本未包含它），队友 02:01 带该头重交已 Pass **39.53/39.52**，`第二题/work_v1/` 保留为反例；第 5 题队友 11:09 一次 Runtime Error 已由其 11:13 提交 `6b2c8dbecab5116c9f3463a4` Pass **28.52** 恢复。团队总分 **858.08**、排名 **391/1010**，本账号配额 23/50。
+
+- **2026-12-24 11:28 第 9 题 UB 上限试探**：`work_v11`（`TILE_BYTES` 90112 → 94208）Pass 50/50 但 **38.82 < 39.15**，可见用时全面变慢，已按规则立即重交 `work_v10` 回滚；`work_v11/` 保留为反例。同时新增第 6 题 `work_v9` 候选（`X_TILE_BYTES` 32768 → 65536，语法与 `verify/sim.py` 137 例对拍通过，待提交验证）。
