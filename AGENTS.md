@@ -61,7 +61,7 @@ git push
 - 第 2、3 题源码已归档在 `第二题/`、`第三题/`，分别与线上最新通过提交（`6b27f11a...`、`6b27f6f8...`）对应；第 7 题仍无源码。
 - **第 2 题重交注意**：模板不含 `op_host/confusion_transpose_d_shape.h`（代码 `#include` 了它）；通过 API 重交时 `files` 必须额外包含该自定义头文件，否则 Compile Error。2026-12-24 02:01 已按此重交 Pass 39.53（id `6b2c0c75cab5116c9f3e21c5`，ID 2157405）。
 - 所有 `work_*` 实验目录、`.workbuddy/memory/` 历史日志均为存档，**不要删除**。
-- 本地 `submit/` 已与线上最佳同步：`第五题/MultilabelMarginLoss_submit/` = `work_v18/`（28.12~28.48，对齐窗口全向量化）；`第六题/PadV3Grad_submit/` = `work_v14/`（28.59，均衡小 tile + 行级跳过 + 16 核 + constant 按行多核）；`第九题/StridedSliceGrad_submit/` = `work_v10/`（39.15，v9 备份 `_bak_3878/`）。改动前仍应先用 API 或 `verify/` 比对。
+- 本地 `submit/` 已与线上最佳同步：`第五题/MultilabelMarginLoss_submit/` = `work_v18/`（28.12~28.48，对齐窗口全向量化）；`第六题/PadV3Grad_submit/` = `work_v16/`（29.96，均衡小 tile + 行级跳过 + **20 核** + constant 按行多核）；`第九题/StridedSliceGrad_submit/` = `work_v10/`（39.15，v9 备份 `_bak_3878/`）。改动前仍应先用 API 或 `verify/` 比对。
 - 第 5 题 `work_v11` 建立在 `work_v7`/`work_v9` 的批量 DMA 路径上，而 `work_v9` 线上出现过隐藏测试点 WA（可见 5/5 Pass，整体 Wrong Answer；补 `PipeBarrier` 无效）；未定位前**不要提交**批量 DMA 版本。
 
 ## 5. 提分与回滚规则（强制，任何 AI 必须遵守）
@@ -100,7 +100,7 @@ git push
 | 3 | CTCLossV2 | 26.65 | Pass | `第三题/CTCLossV2_submit/`（= 线上 id `6b27f6f885ad43bbe0d79ca9`） |
 | 4 | LayerNormV3 | 33.57 | Pass | 线上最新为队友 `ltzrq1220` 提交（id `6b2b7771cab5116c9fcd06f7`，源码不可见）；归档通过版本 33.46 在 `第四题/LayerNormV3_submit/`，**不要动线上** |
 | 5 | MultilabelMarginLoss | 28.48 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v18/`，线上最新 id `6b2c8c0ccab5116c9f2ff154`，ID 2161634 回滚重交；v18 首测 28.12/回滚 28.48；v16 备份 `_submit_v16/`，v14 备份 `_submit_v14/`，v13 备份 `_submit_v13/`，v12 备份 `_submit_v12/`，v11 备份 `_submit_v11/`，v8 备份 `_submit_v8/`） |
-| 6 | PadV3Grad | 28.59 | Pass | `第六题/PadV3Grad_submit/`（= `work_v14/`，均衡小 tile + 行级跳过 + 16 核 + constant 按行多核，id `6b2cb478cab5116c9f9426d5`，ID 2165061；v12 备份 `PadV3Grad_submit_v12/`（28.04）；v11 备份 `PadV3Grad_submit_v11/`（28.01）；v8 备份 `PadV3Grad_submit_v8/`（24.21）；v13 快路径反例 27.85 已回滚） |
+| 6 | PadV3Grad | 29.96 | Pass | `第六题/PadV3Grad_submit/`（= `work_v16/`，均衡小 tile + 行级跳过 + 20 核 + constant 按行多核，`MAX_BLOCKS=20`，id `6b2cb821cab5116c9f9dffa5`，ID 2165328；v14 备份 `PadV3Grad_submit_v14/`（28.59）；v12 备份 `PadV3Grad_submit_v12/`（28.04）；v11 备份 `PadV3Grad_submit_v11/`（28.01）；v8 备份 `PadV3Grad_submit_v8/`（24.21）；v15 40 核 2 波反例 24.75、v13 快路径反例 27.85 已回滚；v9/v10 TLE 反例） |
 | 7 | PReluGradUpdate | 54.58 | Pass | 队友提交，本工作区无源码，**不要动** |
 | 8 | QuantUpdateScatter | 47.69 | Pass | `第八题/QuantUpdateScatter_submit/`（= `work_v9/`，id `6b2bff35cab5116c9f1e4a24`；39.63 备份 `_submit_bak_3963/`；`work_v8` 为 V_MTE3 事件导致隐藏 TLE 的反例） |
 | 9 | StridedSliceGrad | 39.15 | Pass | `第九题/StridedSliceGrad_submit/`（= `work_v10/`，线上 id 2157183 / `6b2c0983cab5116c9f370404`；备份 `_bak_3878/`、`_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
@@ -115,6 +115,7 @@ git push
 - 第八题经验：`SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)` 在 `ProcessFastPipelined` 路径上会导致隐藏用例 TLE，改用 `PipeBarrier<PIPE_ALL>` 即 50/50 通过；后续该题不轻易用 V_MTE3 事件。第六题 `work_v8` 用细粒度事件（MTE2_S/MTE2_V/V_S/S_V/V_MTE3/S_MTE3）替换 PIPE_ALL，线上 Pass 24.21。
 - 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71，**v12 合并屏障 26.84 → v13（2 字节 dtype 向量 Cast 解码）27.42 → v14（直算向量化累加）27.60/27.78 → v16（阈值 64）27.82/27.91**；`work_v15`、`work_v17`（去 PIPE_V 屏障）反例均已回滚；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。
 - **计分公式**（CANNJudge 文档）：测试点得分 = 100/(1+ln(耗时/TBest)/ln(1.5))，题目得分为含隐藏测试点（45/50）的平均；TBest 动态刷新 → 同代码两次提交分数可差 ±0.2；可见 5 点仅约 10% 权重，提分应针对大尺寸/多目标类隐藏用例。
+- **第 6 题 29.96（`work_v16`，14:16）**：`MAX_BLOCKS` 20（恰好 1 波并发；v15 40 核 → 2 波 24.75 已回滚）；可见 7.77/6.80/6.57/6.83/6.91，总分 28.59 → **29.96**。**Q6 并行度上限 = 20**（平台 `GetCoreNumAiv()` >20，但实际并发约 20）。
 - **第 6 题 28.59（`work_v14`，14:02）**：`MAX_BLOCKS` 8 → 16（16 核生效），可见 7.52/7.69/7.51/7.83/6.75，总分 28.04 → **28.59**；再往上试 32/40 需注意内核数上限。
 - **第 6 题 28.04（`work_v12`，13:48）**：v11 + constant 按行多核；`work_v13` 整行分区间快路径因逐元素判定开销 & 小用例少整行 → 27.85 已回滚（`verify/sim_v13.py` 0 失配，逻辑无误，纯性能反例）。
 - **第 6 题新最高 28.01（`work_v11`，13:45）**：非 constant 改「均衡小 tile + 行级跳过 + 8 核」；可见 5 点略慢（7.4/7.6/7.3/7.6/7.3µs）但隐藏 45 点大增，24.21 → **28.01**。**TLE 教训**：多核 kernel 不能有空闲核——block 提前退出会留下 `LoadPaddings` 预取的 `MTE2_S/MTE2_V` 事件与在途 DMA 没人 `WaitFlag`（v9/v10 tc5 `cpu_timeout`）；tile 必须按比例均分保证每核非空，或空闲核显式 drain。constant 多核仍可继续尝试（v12）。
