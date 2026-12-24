@@ -30,26 +30,40 @@
   - **v16（线上，27.82）**：仅保留 v15 的 ②（`VEC_TARGET_MAX` 24 → 64，让目标类数 25~64 的用例从标量堆排序改走向量直算），不做 `Duplicate` 清零点改动。线上 Pass **27.82**（ID 2157121；可见用时 6.333/5.984/7.064/6.770/8.167），高于当前 27.78 → 保留为新的最高分（提升很小、接近噪声，主要收益可能来自隐藏用例中目标类数 25~64 的 case）。
   - 未提交草稿 `work_v15_nocompact/`：尝试「整行向量化 + `Cast` 写 is_target + 全行求和再扣除目标位置」以消除单趟标量压缩，但该方案对行偏移 `i*c` 的 32B 对齐有要求（C 非 8 的倍数时非首行不对齐），未验证故未提交。
   - **v17（未采纳，已回滚）**：在 v16 基础上去掉直算向量循环里所有 `PipeBarrier<PIPE_V>()`（实验同流水线内按序执行是否仍需屏障）：线上 **Pass**（隐藏 45 例无异常，说明这些屏障非必需），分数 **27.72**（ID 2157198；可见用时 6.230/5.787/7.137/6.760/8.184），未超 27.82 → 重交 `work_v16` 回滚，回滚后 Pass **27.91**（ID 2157253；用时 6.254/5.830/7.154/6.790/8.164）。可见 `PipeBarrier<PIPE_V>` 在该路径开销很小，瓶颈在标量压缩 / 单趟循环与 DMA，不在向量屏障。`work_v17/` 留作反例。
+  - **v18（线上，28.12~28.48）**：按"对齐窗口"重写 `RowLoss`、彻底去掉单趟标量压缩：
+    - is_target 批缓冲 `oBatch_` 批首用 `Duplicate` 整体清零，目标计数按稀疏位置直接累加到 `outRow`；不再需要单独的 `wt_` 清零与 `outRow[j]=wt_[j]` 回写；
+    - 直算行只处理 **32B 对齐的整块中段** `[a0,aEnd)`（`a0=(rowOff+7)&~7`、`aEnd=(rowOff+c)&~7`），起点对齐后向量读 `xBaseF[a0+s]`，行首/行尾不足 8 个元素（≤14 个）标量算；目标类位置则在向量和里用 `acc` 标量读回扣除；`ReduceSum` 替代 `oCount` 次标量求和（`redBuf_` 新增 128B，`posBuf_` 改作向量累加 tmp）
+    - 目标类 >64 的堆排序回退保留（标量稀有路径）。
+    线上 **Pass 28.12**（ID 2161276；可见用时 5.911/5.464/6.664/6.244/7.860，比 v16 各点快约 0.3~0.4µs；ID 2161362 回滚重跑 **28.48**，可见用时 5.997/5.680/6.740/6.270/7.980）。`work_v18/` = 当前 `submit/`（v16 备份 `_submit_v16/`）。
+  - **v19（未采纳，已回滚）**：v18 + 把窗口改为 `[a0, rowOff+c)`（起点向下对齐，含上一行 ≤7 个尾元素，用 `acc` 读回逐个扣除），去掉标量首尾段：线上 Pass **27.78**（ID 2161330；可见用时 6.263/5.780/7.217/7.070/7.773），低于 28.12 → 重交 v18 回滚（Pass 28.48）。结论：窗口越界读上一行 + `ReduceSum` 长度为非 8 倍数的额外开销反而不划算。`work_v19/` 留作反例。
+  - **v20（未采纳，Runtime Error，已回滚）**：mean/sum 在 `N>=8` 时改为按行多核（tiling `blockDim=min(N,coreNum,8)`、`GetWorkspaceSize` 改为 256B、workspace 存各核部分和、末尾 `SyncAll()` 硬同步 + 0 号核归约）。可见 5 例全部 Pass（说明可见 mean/sum 用例 N<8，仍走单核），但隐藏用例 **Runtime Error** → 重交 v18 回滚。原因：CANN 文档明确「硬同步接口约束：纯 Vector 算子需用 `__mix__(0, 1)`/`KERNEL_TYPE_MIX_AIV_1_0` 修饰核函数，不能用 AIV_ONLY」，否则全核同步指令会卡死/RE。**结论：AIV_ONLY kernel 不能用硬 `SyncAll()`；后续若要 mean/sum 多核，需改用软同步 `SyncAll(gmWorkspace, ubWorkspace, usedCores)`（要求 workspace 初始化为 0、`GetBlockNum()*32B`）或换 kernel 类型。** `work_v20/` 留作反例。
+  - **v21（未采纳，已回滚）**：v18 + mean/sum 专用 `RowLossSum`：去掉逐行 `V_S/S_V` 同步与 `acc` 标量读回，向量和用 `Add(totalVec,totalVec,tmpRed)` 累加，目标/边界修正用标量重算 `g(x)`（`O(tCount^2 + 14*tCount)`），批末一次 `V_S` 取回。线上 Pass **28.04**（ID 2161495；可见 6.124/5.678/6.830/6.407/8.954），未超 28.28 → 回滚 v18。**说明逐行标量同步并非瓶颈**（去掉后反而略慢，多出来的 `O(tCount²)` 标量修正吃掉了收益）。`work_v21/` 留作反例。
+  - **探针（诊断固定开销，均为 WA 快照、已回滚）**：
+    - P0（`Process` 开头直接 return，只跑 entry+tiling 拷贝+Init）：tc1 = **3.90µs**；
+    - P0b（entry 里 `GET_TILING_DATA_WITH_STRUCT` 之后、`Init` 之前 return）：tc1 = **3.45µs** → **`Init`（9 次 `InitBuffer`+4 次 `SetGlobalBuffer`）约 0.45µs**，tiling 拷贝+entry ≈ 0.34µs（TBest tc1 = 3.11µs）；
+    - P1（跳过 `RowLoss`）：tc1 = **4.30µs** → 全部 DMA+屏障+批循环 ≈ 0.40µs；**`RowLoss` ≈ 2.0µs（tc1）**。
+  - **v22（待测）**：v18 + 合并缓冲把 `InitBuffer` 从 9 次降到 3 次（float 组 `fBuf_`: xf|acc|red|tmp；int32 组 `iBuf_`: wt|tBatch|oBatch；T 组 `xBuf_`: xBatch|yBatch），变量改为成员 `LocalTensor`，各段 32B 对齐取整，预期回收约 0.2~0.3µs 固定开销。`work_v22/`。
 - 离线验证：`verify/sim_v2.py` / `sim_v11.py` 逐用例对拍，0 失配（最大误差 ~1e-5 量级）。
 
 ## 目录导航
 
 | 路径 | 说明 |
 | :-- | :-- |
-| `MultilabelMarginLoss_submit/` | 线上提交快照（= `work_v16/`，27.82~27.91） |
+| `MultilabelMarginLoss_submit/` | 线上提交快照（= `work_v18/`，28.12~28.48） |
+| `MultilabelMarginLoss_submit_v16/` | v16 备份（27.82~27.91，回滚点） |
 | `MultilabelMarginLoss_submit_v14/` | v14 备份（27.60/27.78，回滚点） |
 | `MultilabelMarginLoss_submit_v13/` | v13 备份（27.42，回滚点） |
 | `MultilabelMarginLoss_submit_v12/` | v12 备份（26.84，回滚点） |
 | `MultilabelMarginLoss_submit_v11/` | v11 备份（26.71，回滚点） |
 | `MultilabelMarginLoss_submit_v8/` | v8 备份（24.09，回滚点） |
 | `MultilabelMarginLoss_submit_v1/` | v1 备份（17.95） |
-| `work_v2/` ~ `work_v16/` | 各轮优化实验副本（`work_v10`/`work_v11` 为 v9 隐藏 WA 修复 + 批量 DMA 优化；`work_v12` 合并屏障；`work_v13` 向量 Cast 解码；`work_v14` 直算向量化；`work_v15` 反例；`work_v16` 阈值 64；`work_v15_nocompact` 未提交草稿） |
+| `work_v2/` ~ `work_v22/` | 各轮优化实验副本（`work_v10`/`work_v11` 为 v9 隐藏 WA 修复 + 批量 DMA 优化；`work_v12` 合并屏障；`work_v13` 向量 Cast 解码；`work_v14` 直算向量化；`work_v15` 反例；`work_v16` 阈值 64；`work_v17` 去屏障反例；`work_v18` 对齐窗口全向量化（当前 submit）；`work_v19` 越界窗口反例；`work_v20` 硬 SyncAll 多核反例（RE）；`work_v21` 去逐行同步反例；`work_v22` 合并 InitBuffer；`work_v15_nocompact` 未提交草稿） |
 | `code/`、`code_tmp/` | 模板工程 / 中间实验代码 |
 | `verify/sim.py`、`sim_v2.py`、`sim_v11.py`、`stub/` | 离线模拟对拍与桩头文件 |
 | `template.zip` | 模板压缩包 |
 
 ## 备注
 
-本地 `MultilabelMarginLoss_submit/` 已与线上最佳（v16，27.82~27.91，最新提交 id `6b2c0a64cab5116c9f392ac8`）及 `work_v16/` 一致；v14（27.60/27.78）备份在 `MultilabelMarginLoss_submit_v14/`，v13（27.42）备份在 `MultilabelMarginLoss_submit_v13/`，v12（26.84）备份在 `MultilabelMarginLoss_submit_v12/`，v11（26.71）备份在 `MultilabelMarginLoss_submit_v11/`，v8（24.09）备份在 `MultilabelMarginLoss_submit_v8/` 作为回滚点。
+本地 `MultilabelMarginLoss_submit/` 已与线上最佳（v18，28.12~28.48）及 `work_v18/` 一致；v16（27.82~27.91）备份在 `MultilabelMarginLoss_submit_v16/`，v14（27.60/27.78）备份在 `MultilabelMarginLoss_submit_v14/`，v13（27.42）备份在 `MultilabelMarginLoss_submit_v13/`，v12（26.84）备份在 `MultilabelMarginLoss_submit_v12/`，v11（26.71）备份在 `MultilabelMarginLoss_submit_v11/`，v8（24.09）备份在 `MultilabelMarginLoss_submit_v8/` 作为回滚点。
 
 > 计分规则（CANNJudge 文档）：每测试点得分 = 100 / (1 + ln(耗时/TBest)/ln(1.5))，题目得分 = 全部计入排行榜测试点（含隐藏）得分平均。TBest 为全站动态最优，故同一份代码不同时间分数的 ±0.2 波动属正常；隐藏测试点约占 45/50，提分主要看大尺寸/多目标类用例。
