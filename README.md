@@ -9,7 +9,7 @@
 
 ## 成绩快照
 
-> 以下为 2026-12-24 14:00（北京时间）记录的线上状态，不是最终榜单。加权总分约 **860.6**，排名约 384 / 1010；第 6 题 24.21 → **28.04**（`work_v12`），其余题目为各自历史最高分版本。
+> 以下为 2026-12-24 14:10（北京时间）记录的线上状态，不是最终榜单。加权总分约 **861**，排名约 370 / 1010；第 6 题 24.21 → **28.59**（`work_v14`，16 核），其余题目为各自历史最高分版本。
 
 | 题号 | 算子 | 状态 | 分数 | 本仓源码目录 |
 | :--: | :--- | :--: | :---: | :--- |
@@ -18,7 +18,7 @@
 | 3 | CTCLossV2 | ✅ Pass | 26.65 | [`第三题/`](第三题/README.md)（归档通过版本 #2091520，与线上最新一致） |
 | 4 | LayerNormV3 | ✅ Pass | 33.57 | [`第四题/`](第四题/README.md)（线上最新 33.57 由队友 ltzrq1220 提交；归档通过版本 #2098454 为 33.46） |
 | 5 | MultilabelMarginLoss | ✅ Pass | 28.52（队友 11:13 新提交） | [`第五题/`](第五题/README.md)（`work_v18` 对齐窗口全向量化；v16/v14/v13/v12/v11 备份在 `MultilabelMarginLoss_submit_v16/`、`_v14/`、`_v13/`、`_v12/`、`_v11/`） |
-| 6 | PadV3Grad | ✅ Pass | 28.04（`work_v12`；v11 28.01；历史 24.21） | [`第六题/`](第六题/README.md)（`work_v12` = 均衡小 tile + 行级跳过 + 8 核 + constant 按行多核；v13 整行快路径反例 27.85 已回滚；v9/v10 TLE 根因=空 tile 致空闲核留未消费预取事件；v8 备份 `PadV3Grad_submit_v8/`） |
+| 6 | PadV3Grad | ✅ Pass | 28.59（`work_v14`；v12 28.04；v11 28.01；历史 24.21） | [`第六题/`](第六题/README.md)（`work_v14` = 均衡小 tile + 行级跳过 + 16 核 + constant 按行多核，MAX_BLOCKS 8→16；v13 整行快路径反例 27.85 已回滚；v9/v10 TLE 根因=空 tile 致空闲核留未消费预取事件；v8 备份 `PadV3Grad_submit_v8/`） |
 | 7 | PReluGradUpdate | ✅ Pass | 54.58 | 队友提交，本工作区无源码 |
 | 8 | QuantUpdateScatter | ✅ Pass | 47.69 | [`第八题/`](第八题/README.md)（`work_v9` 并行预取流水，V_MTE3 事件改 PIPE_ALL） |
 | 9 | StridedSliceGrad | ✅ Pass | 39.18 | [`第九题/`](第九题/README.md)（`work_v10` = v9 + `TILE_BYTES=90112` 扩大 dy 预取/清零块；v9 及更早备份 `_bak_3878/`、`_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
@@ -116,6 +116,7 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
   - 11:16 轮：第 5 题 `work_v24`（v23 + 按文档在 `Process` 开头把 256B flag 区整体清零，每个核都清全部）→ tc1 仍 `Runtime Error`（同样 ACL 507057）→ 回滚 v18。`work_v24/` 留作反例。
   - 11:20 轮（探针 `q5_pws`）：v18 + **仅在 `Process` 开头写一次 workspace**（256B+4B，无 SyncAll、无多核）→ tc1 仍 **Runtime Error（ACL 507057）**。**结论：本判题环境 `workspace` 不可用（写入即越界）；v20/v23/v24 的 RE 根因都是 workspace 写入。** 跨核归约只能改走不依赖 workspace 的方案（对 y 的 `SetAtomicAdd` 需 y 初值为 0；或硬 SyncAll + 用 `is_target` 输出区暂存部分和）。已回滚 v18，第 5 题分数恢复中。
   - 诊断探针（第 5 题，WA 快照、均已回滚）：**P0**（`Process` 开头 return，仅 entry+tiling 拷贝+Init）tc1=**3.90µs**；**P0b**（tiling 拷贝后、Init 前 return）tc1=**3.45µs** → Init≈0.45µs、tiling+entry≈0.34µs（TBest 3.11µs）；**P1**（跳过 RowLoss）tc1=**4.30µs** → DMA+屏障≈0.40µs，**RowLoss≈2.0µs**。可见本实现差距主要在 RowLoss（标量目标扫描/边界/向量链）与 Init，而不仅是 DMA。
+  - 14:05 轮（第 6 题，本账号张艺箫）：`work_v14` = v12 + `MAX_BLOCKS` 8 → **16**（`blocks=min(coreNum,16,...)`，16 核生效）→ 线上 Pass **28.59**（新最高，ID 2165061，可见 7.52/7.69/7.51/7.83/6.75）→ 24.21 → 28.59（+4.38）。`verify/sim_v14.py`（随机 blocks 含 11/16）1392 组 0 失配；`PadV3Grad_submit/` 同步 v14，v12 备份 `PadV3Grad_submit_v12/`。
   - 13:55 轮（第 6 题，本账号张艺箫）：`work_v12`（v11 + constant 按行多核）Pass **28.04**（新最高，ID 2164896）；`work_v13`（整行分区间无分支快路径，与通用路径同累加序、数值等价，`verify/sim_v13.py` 1392 组 0 失配）可见用时反而慢 ~0.3-0.6µs、总分 **27.85** → 已重交 v12 回滚。
   - 13:40 轮（第 6 题，本账号张艺箫）：**`work_v11` 线上 Pass 28.01（新最高，ID 2164803，可见用时 7.40/7.60/7.29/7.59/7.34）**——均衡小 tile（`numTiles=bnum*ceil(yNumel/(bnum*ACC_CAP))`，边界 `[y*t/numTiles, y*(t+1)/numTiles)`，保证无空 tile）+ 行级跳过（`rowActive`/`AdvanceOuter`）+ 8 核；可见 5 点慢约 1µs（多核固定开销），但隐藏 45 点大幅提速 → 24.21 → 28.01（+3.8）。**v9/v10 TLE 根因**：`tileCap=ceil(y/numTiles)` 在 y 小时留下空 tile → 对应核 `break` 提前退出，未消费 `LoadPaddings` 预取的 `MTE2_S/MTE2_V` 事件与在途 DMA → tc5 `cpu_timeout`；v11 按比例均分边界 + 空 tile `continue` 后 TLE 消失。已验证 `verify/sim_v11.py`（1392 组 0 失配）与 g++ 语法检查；`PadV3Grad_submit/` 已同步为 `work_v11/`，v8 备份 `PadV3Grad_submit_v8/`。
   - 12:20 轮（第 6 题，本账号张艺箫）：`work_v9`/`work_v10` 尝试「小 tile + 行级跳过 + 多核」提速（`blockDim=min(coreNum,8,yNumel)`、`tileCap=ceil(yNumel/(bnum*k))`、`ScatterTile` 逐行判断是否与 tile 相交并整行跳过 + 抽出 `AdvanceOuter`；v9 另含 constant 按行多核、v10 还原 constant 单核）→ 两次均在可见 tc5 **Time Limit Exceeded**（`cpu_timeout`，tc1-4 Skipped）→ 重交 v8 回滚，Q6 现为 v8（当前 23.88，历史 24.21）。排障：`verify/sim_v9.py`（镜像新逻辑，含多 block/tile）0 失配；C++ 独立镜像 `_q6_cmirror.cpp`（2 万组随机形状）确认循环终止 & 正确 → 逻辑无死循环，TLE 原因未定位（疑新多核/tile 组合或事件/缓冲交互）。`work_v9/`、`work_v10/` 留作反例。

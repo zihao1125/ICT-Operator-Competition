@@ -4,10 +4,10 @@
 | :-- | :-- |
 | 算子 | PadV3Grad（PadV3 反向：constant / reflect / symmetric / edge / circular 模式） |
 | 状态 | ✅ Pass |
-| 分数 | **28.04**（2026-12-24 13:48 北京时间，`work_v12`，ID 2164896）；v11 28.01（ID 2164803）；历史峰值 24.21（`work_v8`） |
-| 线上提交 | `6b2cb3c3cab5116c9f9223b9`（v12 回滚重交，Pass，2026-12-24T05:57Z，28.04）；v11 首测 id `6b2cb100cab5116c9f8ad2fc`（28.01）；历史 v8 id `6b2c0058cab5116c9f2112d9`（24.21） |
+| 分数 | **28.59**（2026-12-24 14:02 北京时间，`work_v14`，ID 2165061）；v12 28.04（ID 2164896）；v11 28.01；历史峰值 24.21（`work_v8`） |
+| 线上提交 | `6b2cb478cab5116c9f9426d5`（v14，Pass，2026-12-24T06:03Z，28.59）；v12 id `6b2cb3c3cab5116c9f9223b9`（28.04）；v11 id `6b2cb100cab5116c9f8ad2fc`（28.01）；历史 v8 id `6b2c0058cab5116c9f2112d9`（24.21） |
 | 最终源码 | [`PadV3Grad_submit/`](PadV3Grad_submit/) |
-| 本地同步 | `PadV3Grad_submit/` = `work_v12/`（已与线上最佳对齐；v11 备份 `PadV3Grad_submit_v11/`，v8 备份 `PadV3Grad_submit_v8/`，v6/v5/v3 备份 `PadV3Grad_submit_v6/`、`_v5/`、`_v3/`） |
+| 本地同步 | `PadV3Grad_submit/` = `work_v14/`（已与线上最佳对齐；v12 备份 `PadV3Grad_submit_v12/`，v11 备份 `PadV3Grad_submit_v11/`，v8 备份 `PadV3Grad_submit_v8/`，v6/v5/v3 备份 `PadV3Grad_submit_v6/`、`_v5/`、`_v3/`） |
 | 提交包 | [`PadV3Grad_submit.zip`](PadV3Grad_submit.zip) |
 | 优化记录 | [`优化记录_v2.md`](优化记录_v2.md) |
 
@@ -32,22 +32,24 @@
   **v11（线上，28.01，新最高）**：非 constant 用「均衡小 tile + 行级跳过 + 8 核」，其余同 v8（constant 仍单核）。可见用时 6.47/6.52/6.43/6.38/5.93 → **7.40/7.60/7.29/7.59/7.34**（可见 5 点慢约 1µs，小用例多核固定开销），但隐藏 45 点大幅提速 → 分数 24.21 → **28.01（+3.80）**。
   **v12（线上，28.04，新最高）**：在 v11 基础上给 constant 模式加按行多核（行段均分、无空核）；可见用时 7.40/7.60/7.29/7.59/7.34 → 7.53/7.68/7.49/7.64/7.40（略慢 ~0.1µs），总分 28.01 → **28.04**（+0.03，噪声级，但 Pass 且略高，保留）。
   **v13（未采纳，已回滚）**：在 v12 上给非 constant 加「整行在 tile 内 + 整行在当前 chunk 内」的**分区间无分支快路径**（edge 两端 pad 直加、reflect/symmetric 三段仿射、circular 递增回绕；`rowFullyIn/padOk` 判定；与通用路径**逐元素同一累加顺序**，数值等价）。可见用时 **7.79/8.27/7.49/8.23/7.72**（比 v12 慢 ~0.3-0.6µs），总分 **27.85**（< 28.04）→ 已重交 v12 回滚。原因：快路径条件在 while 内**逐元素判定**带来额外分支开销，而可见/小用例里「整行落在 tile 内」的行很少（tile 只覆盖 yNumel/8，多数行是边界行走通用路径）。`work_v13/`、`verify/sim_v13.py` 留作参考。
+  **v14（线上，28.59，新最高）**：在 v12 基础上把多核上限 `MAX_BLOCKS` 8 → **16**（`blocks=min(coreNum,16,yNumel/rows)`，由平台 `GetCoreNumAiv()` 截断）——16 核生效，可见用时 7.53/7.68/7.49/7.64/7.40 → **7.52/7.69/7.51/7.83/6.75**，总分 28.04 → **28.59（+0.55）**。`verify/sim_v14.py` 把随机 block 扩到 16 后 1392 组 0 失配。
 - **离线验证**：`verify/sim_v2.py` 镜像 v2 逻辑，1548 组随机 + 定例对拍 0 失配且与 v1 逐位一致；
-  `verify/sim_v9.py` 镜像 v9/v10 的「小 tile + 行跳过 + 多核 constant」逻辑（1392 组含多 block 对拍 0 失配）；`verify/sim_v11.py` 镜像 v11 的均衡 tile 边界 + v12 constant 多核（1392 组 0 失配）；`verify/sim_v13.py` 镜像 v13 的整行分区间快路径（1392 组 0 失配）；
+  `verify/sim_v9.py` 镜像 v9/v10 的「小 tile + 行跳过 + 多核 constant」逻辑（1392 组含多 block 对拍 0 失配）；`verify/sim_v11.py` 镜像 v11 的均衡 tile 边界 + v12 constant 多核（1392 组 0 失配）；`verify/sim_v13.py` 镜像 v13 的整行分区间快路径（1392 组 0 失配）；`verify/sim_v14.py` 镜像 v14（随机 blocks 含 11/16，1392 组 0 失配）；
   `verify/tmp/test_half.cpp` 验证 fp16 快速转换与标准解码在全部 65536 个输入上一致。
 
 ## 目录导航
 
 | 路径 | 说明 |
 | :-- | :-- |
-| `PadV3Grad_submit/` | 提交快照（对应 `work_v12`，与线上一致，28.04） |
+| `PadV3Grad_submit/` | 提交快照（对应 `work_v14`，与线上一致，28.59） |
+| `PadV3Grad_submit_v12/` | v12 备份（28.04 回滚点） |
 | `PadV3Grad_submit_v11/` | v11 备份（28.01 回滚点） |
 | `PadV3Grad_submit_v8/` | v8 备份（24.21 回滚点） |
 | `PadV3Grad_submit_v6/` | v6 备份（23.86/23.91 回滚点） |
 | `PadV3Grad_submit_v5/` | v5 备份（22.69） |
 | `PadV3Grad_submit_v3/` | v3 备份（21.64） |
 | `PadV3Grad_submit_v1/` | v1 备份（19.23） |
-| `work_v2/` ~ `work_v13/` | 优化实验副本（v5 预取+屏障合并，v6 向量 Cast half/bf16 输入输出，v7 首 tile 屏障合并未提分已回滚，v8 细粒度事件同步；`work_v11` 均衡小 tile + 行级跳过；`work_v12` = v11 + constant 按行多核 = 当前 submit；`work_v13` 整行快路径反例 27.85 已回滚） |
+| `work_v2/` ~ `work_v14/` | 优化实验副本（v5 预取+屏障合并，v6 向量 Cast half/bf16 输入输出，v7 首 tile 屏障合并未提分已回滚，v8 细粒度事件同步；`work_v11` 均衡小 tile + 行级跳过；`work_v12` + constant 按行多核；`work_v13` 整行快路径反例 27.85 已回滚；`work_v14` MAX_BLOCKS 8→16 = 当前 submit） |
 | `work_v9/` | `X_TILE_BYTES` 32768 → 65536 大块 DMA 候选：提交 `6b2c9352...` Pass 50/50，但按 2026-12-24 11:37 用户指令不采纳新实验，已重交 `PadV3Grad_submit/`（v8）回滚 `6b2c941c...`；仅存档 |
 | `work_tle_skip_a/`、`work_v10/` | 「小 tile + 行级跳过 + 多核」TLE 反例（`work_tle_skip_a` = 非 constant 改动 + constant 按行多核；`work_v10` = 仅非 constant 改动），空 tile 导致空闲核留未消费预取事件 → tc5 TLE，见 v9/v10 与踩坑说明 |
 | `work_v6_merged_barrier/` | 另一会话提交的合并屏障候选归档（基于 v5，未含 v6 向量 Cast） |
@@ -65,4 +67,4 @@
 
 - **教训（v13）**：把「行级快路径」的判定放进逐元素 `while` 里会拖慢通用路径（每元素多 2-4 次比较/分支），而小用例里满足「整行在 tile 内」的行很少 → 反而变慢（28.04 → 27.85）。行级分支要在行首一次性判定，或干脆按行组织循环。
 
-> 2026-12-24 13:58 起：线上与 `submit/` 保持最高分版本 `work_v12`（28.04）。
+> 2026-12-24 14:05 起：线上与 `submit/` 保持最高分版本 `work_v14`（28.59）。
