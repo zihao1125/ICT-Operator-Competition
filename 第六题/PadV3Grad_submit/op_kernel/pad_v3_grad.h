@@ -15,27 +15,20 @@
  *      - fp16→fp32 改为无循环的快速转换（次正规数/inf 走稀有分支）；
  *      - 多核：按 y 的 ACC_CAP 分块（tile）切分，各核处理互不相交的 tile，写出互不冲突。
  */
-
 #ifndef PADV3GRAD_H
 #define PADV3GRAD_H
-
 #include <cstdint>
 #include <type_traits>
-
 #include "kernel_operator.h"
 #include "kernel_tiling/kernel_tiling.h"
 #include "pad_v3_grad_tiling_data.h"
 #include "pad_v3_grad_tiling_key.h"
-
 namespace NsPadV3Grad {
-
 using namespace AscendC;
-
 constexpr int32_t ACC_CAP = 8192;        // y 累加器容量（fp32 96KB）
 constexpr int32_t X_TILE_BYTES = 32768;   // x 读入 / y 写出分块字节数
 constexpr int32_t MAX_RANK = 8;
 constexpr int32_t PAD_BUF_BYTES = 256;    // 最多 2*8 个 int64 = 128B
-
 /* fp16 bits -> fp32：常规数路径 5 条整数指令；次正规数/0/inf 走稀有分支 */
 __aicore__ inline float HalfBitsToFloat(uint16_t h)
 {
@@ -61,7 +54,6 @@ __aicore__ inline float HalfBitsToFloat(uint16_t h)
     cv.u = bits;
     return cv.f;
 }
-
 /* IEEE float32 -> float16，就近取偶，与 numpy/torch 的 astype(float16) 一致 */
 __aicore__ inline uint16_t FloatToHalfBits(float x)
 {
@@ -102,14 +94,12 @@ __aicore__ inline uint16_t FloatToHalfBits(float x)
     }
     return static_cast<uint16_t>(sign | (half & 0x7FFFU));
 }
-
 __aicore__ inline float Bf16BitsToFloat(uint16_t h)
 {
     union { uint32_t u; float f; } cv;
     cv.u = static_cast<uint32_t>(h) << 16;
     return cv.f;
 }
-
 /* float32 -> bfloat16，就近取偶 */
 __aicore__ inline uint16_t FloatToBf16Bits(float x)
 {
@@ -126,7 +116,6 @@ __aicore__ inline uint16_t FloatToBf16Bits(float x)
     u += 0x7FFFU + lsb;
     return static_cast<uint16_t>(u >> 16);
 }
-
 template <typename T>
 __aicore__ inline float LoadAsFloat(__ubuf__ T* p, int32_t idx)
 {
@@ -138,36 +127,32 @@ __aicore__ inline float LoadAsFloat(__ubuf__ T* p, int32_t idx)
         return Bf16BitsToFloat(reinterpret_cast<__ubuf__ uint16_t*>(p)[idx]);
     }
 }
-
 template <typename T>
 class PadV3Grad {
 public:
     __aicore__ inline PadV3Grad() {}
-
     __aicore__ inline void Init(GM_ADDR x, GM_ADDR paddings, GM_ADDR y,
                                 const PadV3GradTilingData* tilingData);
     __aicore__ inline void Process();
-
 private:
     __aicore__ inline void LoadPaddings();
     __aicore__ inline int64_t ModPos(int64_t a, int64_t p) const;
     __aicore__ inline int64_t InitMapM(int32_t d, int32_t& dir) const;
     __aicore__ inline int64_t StepMapD(int32_t d, int64_t coord, int64_t oldm, int32_t& dir) const;
     __aicore__ inline void CopyConstant();
+    __aicore__ inline void AdvanceOuter(int32_t r, int64_t& destBase, int64_t* coord, int64_t* mapv,
+                                        int32_t* dirs) const;
     template <int32_t MODE>
     __aicore__ inline void ScatterTile(int64_t tileStart, int32_t tileLen, bool firstChunkReady);
     __aicore__ inline void WriteTile(int64_t tileStart, int32_t tileLen);
-
     TPipe pipe_;
     TBuf<TPosition::VECCALC> accBuf_;
     TBuf<TPosition::VECCALC> xBuf_;
     TBuf<TPosition::VECCALC> padBuf_;
     TBuf<TPosition::VECCALC> xfBuf_;   // half/bf16 输入向量 Cast 成 fp32 的临时缓冲（32KB）
-
     GlobalTensor<T> xGm_;
     GlobalTensor<T> yGm_;
     GlobalTensor<int32_t> padGm_;
-
     const PadV3GradTilingData* t_ = nullptr;
     int64_t front_[MAX_RANK];
     int64_t back_[MAX_RANK];
@@ -176,7 +161,6 @@ private:
     bool ready_ = false;
     bool xPrefetched_ = false;
 };
-
 template <typename T>
 __aicore__ inline void PadV3Grad<T>::Init(GM_ADDR x, GM_ADDR paddings, GM_ADDR y,
                                           const PadV3GradTilingData* tilingData)
@@ -202,7 +186,6 @@ __aicore__ inline void PadV3Grad<T>::Init(GM_ADDR x, GM_ADDR paddings, GM_ADDR y
     acc_ = reinterpret_cast<__ubuf__ float*>(accBuf_.Get<float>().GetPhyAddr());
     ready_ = true;
 }
-
 template <typename T>
 __aicore__ inline void PadV3Grad<T>::LoadPaddings()
 {
@@ -214,7 +197,6 @@ __aicore__ inline void PadV3Grad<T>::LoadPaddings()
     DataCopyPadExtParams<int32_t> pad{};
     DataCopyPad(pb, padGm_[0], cp, pad);
     SetFlag<HardEvent::MTE2_S>(EVENT_ID0);
-
     // 非 constant 模式：与 paddings 并行把 x 的首个分块搬入 UB，省去一次串行 DMA 往返
     xPrefetched_ = false;
     if (static_cast<int32_t>(t_->mode) != 0 && t_->xNumel > 0) {
@@ -262,7 +244,6 @@ __aicore__ inline void PadV3Grad<T>::LoadPaddings()
         }
     }
 }
-
 template <typename T>
 __aicore__ inline int64_t PadV3Grad<T>::ModPos(int64_t a, int64_t p) const
 {
@@ -272,7 +253,6 @@ __aicore__ inline int64_t PadV3Grad<T>::ModPos(int64_t a, int64_t p) const
     }
     return k;
 }
-
 /* p = 0 处的映射坐标与方向（仅初始化 / 外维回绕时调用，可承受取模） */
 template <typename T>
 __aicore__ inline int64_t PadV3Grad<T>::InitMapM(int32_t d, int32_t& dir) const
@@ -308,7 +288,6 @@ __aicore__ inline int64_t PadV3Grad<T>::InitMapM(int32_t d, int32_t& dir) const
     dir = 1;  // circular
     return ModPos(j, yd);
 }
-
 /* 某一维坐标 +1（未回绕）后的映射坐标：增量更新，无取模 */
 template <typename T>
 __aicore__ inline int64_t PadV3Grad<T>::StepMapD(int32_t d, int64_t coord, int64_t oldm, int32_t& dir) const
@@ -339,7 +318,6 @@ __aicore__ inline int64_t PadV3Grad<T>::StepMapD(int32_t d, int64_t coord, int64
     }
     return nm;
 }
-
 /* ---------------- constant 模式：y = x 中心裁剪，按行 DMA 拷贝 ---------------- */
 template <typename T>
 __aicore__ inline void PadV3Grad<T>::CopyConstant()
@@ -353,7 +331,6 @@ __aicore__ inline void PadV3Grad<T>::CopyConstant()
         return;
     }
     const int64_t rows = t_->yNumel / yLast;
-
     int64_t xStride[MAX_RANK];
     xStride[r - 1] = 1;
     for (int32_t d = r - 2; d >= 0; --d) {
@@ -367,18 +344,15 @@ __aicore__ inline void PadV3Grad<T>::CopyConstant()
     for (int32_t d = 0; d < MAX_RANK; ++d) {
         coord[d] = 0;
     }
-
     const int32_t dbytes = static_cast<int32_t>(sizeof(T));
     int32_t chunk = X_TILE_BYTES / dbytes;
     if (chunk < 1) {
         chunk = 1;
     }
-
     int64_t runX = xRow;
     int64_t runY = 0;
     int64_t runLen = yLast;
     LocalTensor<T> ub = xBuf_.Get<T>();
-
     for (int64_t k = 1; k < rows; ++k) {
         // 外维里程表 +1（内维在 y 行内已走完）
         int64_t nxt = xRow;
@@ -431,8 +405,31 @@ __aicore__ inline void PadV3Grad<T>::CopyConstant()
         WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
     }
 }
-
 /* ---------------- 非 constant 模式：单个 tile 的 x 扫描累加 ---------------- */
+template <typename T>
+__aicore__ inline void PadV3Grad<T>::AdvanceOuter(int32_t r, int64_t& destBase, int64_t* coord, int64_t* mapv,
+                                                  int32_t* dirs) const
+{
+    for (int32_t d = r - 2; d >= 0; --d) {
+        coord[d] += 1;
+        int64_t nm;
+        if (coord[d] < t_->xDims[d]) {
+            nm = StepMapD(d, coord[d], mapv[d], dirs[d]);
+        } else {
+            coord[d] = 0;
+            int32_t dd = 0;
+            nm = InitMapM(d, dd);
+            dirs[d] = dd;
+        }
+        if (nm != mapv[d]) {
+            destBase += (nm - mapv[d]) * yStride_[d];
+            mapv[d] = nm;
+        }
+        if (coord[d] != 0) {
+            break;
+        }
+    }
+}
 template <typename T>
 template <int32_t MODE>
 __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tileLen, bool firstChunkReady)
@@ -443,11 +440,9 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
     const int64_t yLast = t_->yDims[di];
     const int64_t frontI = front_[di];
     const uint64_t tileLenU = static_cast<uint64_t>(tileLen);
-
     // 1) 清零本 tile 的累加器（向量 Duplicate 替代标量循环）
     LocalTensor<float> accLoc = accBuf_.Get<float>();
     Duplicate(accLoc, 0.0f, tileLen);
-
     // 2) 初始化外维里程表状态（0..r-2）与内维映射状态（r-1）
     int64_t coord[MAX_RANK];
     int64_t mapv[MAX_RANK];
@@ -465,11 +460,11 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
     int64_t mI = mStartI;
     int32_t dirI = dirStartI;
     int64_t rawI = -frontI;  // 仅 MODE==1（edge）使用
-
     int64_t baseMinusTile = destBase - tileStart;
     int64_t remRow = xLast;
-
-    // 3) 分块读 x，逐元素散射累加
+    // 本 x 行映射到的 y 行区间 [destBase, destBase+yLast) 是否与当前 tile 相交；不相交则整行跳过
+    bool rowActive = (baseMinusTile < static_cast<int64_t>(tileLen)) && (baseMinusTile + yLast > 0);
+    // 3) 分块读 x，逐元素散射累加（仅处理与 tile 相交的 x 行）
     const int32_t dbytes = static_cast<int32_t>(sizeof(T));
     int32_t xChunk = X_TILE_BYTES / dbytes;
     if constexpr (!std::is_same<T, float>::value) {
@@ -485,7 +480,6 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
     LocalTensor<T> xb = xBuf_.Get<T>();
     LocalTensor<float> xfLoc = xfBuf_.Get<float>();
     __ubuf__ float* xfp = reinterpret_cast<__ubuf__ float*>(xfLoc.GetPhyAddr());
-
     // 首块已在 LoadPaddings 中预取（或由本函数发起）；细粒度事件同步替代 PIPE_ALL 停顿
     if (!firstChunkReady) {
         const int32_t cnt0 = static_cast<int32_t>((xNumel < xChunk) ? xNumel : xChunk);
@@ -510,7 +504,6 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
         SetFlag<HardEvent::V_S>(EVENT_ID0);
         WaitFlag<HardEvent::V_S>(EVENT_ID0);
     }
-
     for (int64_t cs = 0; cs < xNumel; cs += xChunk) {
         const int64_t rem = xNumel - cs;
         const int32_t cnt = static_cast<int32_t>((rem < xChunk) ? rem : xChunk);
@@ -533,8 +526,25 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
         }
         __ubuf__ T* xp = reinterpret_cast<__ubuf__ T*>(xb.GetPhyAddr());
         (void)xp;
-
-        for (int32_t j = 0; j < cnt; ++j) {
+        int32_t j = 0;
+        while (j < cnt) {
+            if (!rowActive) {
+                // 本行不落在当前 tile：整行跳过（可跨块），只推进状态
+                const int32_t leftInChunk = cnt - j;
+                const int32_t skip = (remRow < static_cast<int64_t>(leftInChunk)) ? static_cast<int32_t>(remRow) : leftInChunk;
+                j += skip;
+                remRow -= skip;
+                if (remRow <= 0) {
+                    remRow = xLast;
+                    mI = mStartI;
+                    dirI = dirStartI;
+                    rawI = -frontI;
+                    AdvanceOuter(r, destBase, coord, mapv, dirs);
+                    baseMinusTile = destBase - tileStart;
+                    rowActive = (baseMinusTile < static_cast<int64_t>(tileLen)) && (baseMinusTile + yLast > 0);
+                }
+                continue;
+            }
             float v;
             if constexpr (std::is_same<T, float>::value) {
                 v = xp[j];
@@ -545,8 +555,9 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
             if (static_cast<uint64_t>(off) < tileLenU) {
                 accp[off] += v;
             }
-            if (remRow > 1) {
-                --remRow;
+            ++j;
+            --remRow;
+            if (remRow > 0) {
                 if constexpr (MODE == 1) {
                     ++rawI;
                     mI = (rawI < 0) ? 0 : ((rawI >= yLast) ? (yLast - 1) : rawI);
@@ -567,31 +578,13 @@ __aicore__ inline void PadV3Grad<T>::ScatterTile(int64_t tileStart, int32_t tile
                 mI = mStartI;
                 dirI = dirStartI;
                 rawI = -frontI;
-                for (int32_t d = r - 2; d >= 0; --d) {
-                    coord[d] += 1;
-                    int64_t nm;
-                    if (coord[d] < t_->xDims[d]) {
-                        nm = StepMapD(d, coord[d], mapv[d], dirs[d]);
-                    } else {
-                        coord[d] = 0;
-                        int32_t dd = 0;
-                        nm = InitMapM(d, dd);
-                        dirs[d] = dd;
-                    }
-                    if (nm != mapv[d]) {
-                        destBase += (nm - mapv[d]) * yStride_[d];
-                        mapv[d] = nm;
-                    }
-                    if (coord[d] != 0) {
-                        break;
-                    }
-                }
+                AdvanceOuter(r, destBase, coord, mapv, dirs);
                 baseMinusTile = destBase - tileStart;
+                rowActive = (baseMinusTile < static_cast<int64_t>(tileLen)) && (baseMinusTile + yLast > 0);
             }
         }
     }
 }
-
 template <typename T>
 __aicore__ inline void PadV3Grad<T>::WriteTile(int64_t tileStart, int32_t tileLen)
 {
@@ -616,7 +609,6 @@ __aicore__ inline void PadV3Grad<T>::WriteTile(int64_t tileStart, int32_t tileLe
         return;
     }
 }
-
 template <typename T>
 __aicore__ inline void PadV3Grad<T>::Process()
 {
@@ -635,22 +627,27 @@ __aicore__ inline void PadV3Grad<T>::Process()
     for (int32_t d = r - 2; d >= 0; --d) {
         yStride_[d] = yStride_[d + 1] * t_->yDims[d + 1];
     }
-
     const int32_t mode = static_cast<int32_t>(t_->mode);
     if (mode == 0) {
         CopyConstant();
         return;
     }
-
-    // 按 y 线性分块（tile），各核处理互不相交的 tile
-    const int64_t numTiles = (t_->yNumel + ACC_CAP - 1) / ACC_CAP;
+    // 按 y 线性分块（tile）：各核分到的 tile 尽量小且负载均衡（tile = yNumel / (bnum * k)），
+    // 配合 ScatterTile 的行级跳过，每核只处理本 tile 覆盖的 x 行。
     const int64_t blk = static_cast<int64_t>(GetBlockIdx());
     const int64_t bnum = static_cast<int64_t>(GetBlockNum());
+    const int64_t yNumel = t_->yNumel;
+    const int64_t kPerCore = (yNumel + bnum * ACC_CAP - 1) / (bnum * ACC_CAP);
+    const int64_t numTiles = bnum * kPerCore;
     bool first = true;
     for (int64_t t = blk; t < numTiles; t += bnum) {
-        const int64_t tileStart = t * ACC_CAP;
-        const int64_t rem = t_->yNumel - tileStart;
-        const int32_t tileLen = static_cast<int32_t>((rem < ACC_CAP) ? rem : ACC_CAP);
+        // 边界按比例均分：numTiles <= yNumel，故每个 tile 非空（避免有空核提前退出、留下未消费的预取事件）
+        const int64_t tileStart = (yNumel * t) / numTiles;
+        const int64_t tileEnd = (yNumel * (t + 1)) / numTiles;
+        const int32_t tileLen = static_cast<int32_t>(tileEnd - tileStart);
+        if (tileLen <= 0) {
+            continue;
+        }
         if (mode == 1) {
             ScatterTile<1>(tileStart, tileLen, first && xPrefetched_);
         } else if (mode == 2) {
@@ -667,6 +664,5 @@ __aicore__ inline void PadV3Grad<T>::Process()
         first = false;
     }
 }
-
 } // namespace NsPadV3Grad
 #endif // PADV3GRAD_H

@@ -7,10 +7,8 @@
  *   rank、x/y 各维与元素总数、mode 编码、paddings_contiguous、paddings 是否 int64、x dtype 编码。
  * tilingKey：MODE_0=FLOAT16, MODE_1=FLOAT, MODE_2=BF16。
  */
-
 #include <cstdint>
 #include <cstring>
-
 #include "register/op_def_registry.h"
 #include "register/op_impl_registry.h"
 #include "op_common/log/log.h"
@@ -18,16 +16,12 @@
 #include "op_common/op_host/util/platform_util.h"
 #include "../op_kernel/pad_v3_grad_tiling_data.h"
 #include "../op_kernel/pad_v3_grad_tiling_key.h"
-
 namespace optiling {
-
 using namespace ge;
-
 constexpr uint32_t WS_SYS_SIZE = 0U;
 constexpr int64_t MAX_RANK = 8;
 constexpr int64_t ACC_CAP_T = 8192;   // 与 kernel 侧 ACC_CAP 一致：y 累加分块容量
 constexpr int64_t MAX_BLOCKS = 8;      // 非 constant 模式多核上限
-
 static ge::graphStatus GetPlatformInfo(gert::TilingContext* context, int64_t& coreNum)
 {
     coreNum = 1;
@@ -42,7 +36,6 @@ static ge::graphStatus GetPlatformInfo(gert::TilingContext* context, int64_t& co
     }
     return ge::GRAPH_SUCCESS;
 }
-
 static int64_t ShapeNumel(const gert::StorageShape* shape)
 {
     if (shape == nullptr) {
@@ -62,7 +55,6 @@ static int64_t ShapeNumel(const gert::StorageShape* shape)
     }
     return numel;
 }
-
 static ge::graphStatus GetWorkspaceSize(gert::TilingContext* context)
 {
     size_t* currentWorkspace = context->GetWorkspaceSizes(1);
@@ -70,7 +62,6 @@ static ge::graphStatus GetWorkspaceSize(gert::TilingContext* context)
     currentWorkspace[0] = WS_SYS_SIZE;
     return ge::GRAPH_SUCCESS;
 }
-
 static int64_t ModeCode(const char* s)
 {
     if (s == nullptr) {
@@ -93,22 +84,18 @@ static int64_t ModeCode(const char* s)
     }
     return 2;
 }
-
 static ge::graphStatus PadV3GradTilingFunc(gert::TilingContext* context)
 {
     OP_CHECK_IF(
         GetWorkspaceSize(context) != ge::GRAPH_SUCCESS,
         OP_LOGE(context, "GetWorkspaceSize error"),
         return ge::GRAPH_FAILED);
-
     PadV3GradTilingData* tiling = context->GetTilingData<PadV3GradTilingData>();
     OP_CHECK_NULL_WITH_CONTEXT(context, tiling);
-
     const gert::StorageShape* xShape = context->GetInputShape(0);
     const gert::StorageShape* pShape = context->GetInputShape(1);
     const gert::StorageShape* yShape = context->GetOutputShape(0);
     (void)pShape;
-
     int64_t rank = 0;
     int64_t xDims[MAX_RANK];
     int64_t yDims[MAX_RANK];
@@ -135,7 +122,6 @@ static ge::graphStatus PadV3GradTilingFunc(gert::TilingContext* context)
     }
     const int64_t xNumel = ShapeNumel(xShape);
     const int64_t yNumel = ShapeNumel(yShape);
-
     int64_t mode = 2;
     int64_t padsContig = 1;
     const gert::RuntimeAttrs* attrs = context->GetAttrs();
@@ -149,7 +135,6 @@ static ge::graphStatus PadV3GradTilingFunc(gert::TilingContext* context)
             padsContig = (*pc) ? 1 : 0;
         }
     }
-
     ge::DataType xDt = ge::DT_FLOAT;
     ge::DataType pDt = ge::DT_INT32;
     if (context->GetInputDesc(0) != nullptr) {
@@ -167,7 +152,6 @@ static ge::graphStatus PadV3GradTilingFunc(gert::TilingContext* context)
         xDtype = 2;
         tilingKey = GET_TPL_TILING_KEY(PADV3GRAD_TPL_SCH_MODE_2);
     }
-
     tiling->rank = rank;
     tiling->xNumel = xNumel;
     tiling->yNumel = yNumel;
@@ -180,39 +164,32 @@ static ge::graphStatus PadV3GradTilingFunc(gert::TilingContext* context)
         tiling->xDims[i] = xDims[i];
         tiling->yDims[i] = yDims[i];
     }
-
-    // 仅非 constant 模式可多核：按 y 的 ACC_CAP 分块（tile）切分，各核写互不相交的 tile
+    // 多核：非 constant 模式按 y 线性分块（tile）切分（tile 由 kernel 按核数均分/变小），各核写互不相交的 tile；
+    // constant 模式暂保持单核。
     uint32_t blockDim = 1U;
     if (mode != 0 && yNumel > 0) {
-        const int64_t numTiles = (yNumel + ACC_CAP_T - 1) / ACC_CAP_T;
-        if (numTiles > 1) {
-            int64_t coreNum = 1;
-            (void)GetPlatformInfo(context, coreNum);
-            int64_t blocks = numTiles;
-            if (blocks > coreNum) {
-                blocks = coreNum;
-            }
-            if (blocks > MAX_BLOCKS) {
-                blocks = MAX_BLOCKS;
-            }
-            if (blocks < 1) {
-                blocks = 1;
-            }
-            blockDim = static_cast<uint32_t>(blocks);
+        int64_t coreNum = 1;
+        (void)GetPlatformInfo(context, coreNum);
+        int64_t blocks = coreNum;
+        if (blocks > MAX_BLOCKS) {
+            blocks = MAX_BLOCKS;
         }
+        if (blocks > yNumel) {
+            blocks = yNumel;
+        }
+        if (blocks < 1) {
+            blocks = 1;
+        }
+        blockDim = static_cast<uint32_t>(blocks);
     }
     context->SetBlockDim(blockDim);
     context->SetTilingKey(tilingKey);
     return ge::GRAPH_SUCCESS;
 }
-
 static ge::graphStatus TilingParseForPadV3Grad([[maybe_unused]] gert::TilingParseContext* context)
 {
     return ge::GRAPH_SUCCESS;
 }
-
 struct PadV3GradCompileInfo {};
-
 IMPL_OP_OPTILING(PadV3Grad).Tiling(PadV3GradTilingFunc).TilingParse<PadV3GradCompileInfo>(TilingParseForPadV3Grad);
-
 } // namespace optiling
