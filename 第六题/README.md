@@ -4,8 +4,8 @@
 | :-- | :-- |
 | 算子 | PadV3Grad（PadV3 反向：constant / reflect / symmetric / edge / circular 模式） |
 | 状态 | ✅ Pass |
-| 分数 | **24.21**（2026-12-24 01:12 北京时间，`work_v8`） |
-| 线上提交 | `6b2c0058cab5116c9f2112d9`（v8，Pass，2026-12-23T17:11Z，24.21） |
+| 分数 | **24.21**（2026-12-24 01:12 北京时间，`work_v8`）；同代码重交随平台负载 23.9~24.2 波动（最新一次 23.88，ID 2163936） |
+| 线上提交 | `6b2ca3cecab5116c9f6941f2`（v8 回滚重交，Pass，2026-12-24T04:47Z，23.88）；历史 v8 id `6b2c0058cab5116c9f2112d9`（24.21） |
 | 最终源码 | [`PadV3Grad_submit/`](PadV3Grad_submit/) |
 | 本地同步 | `PadV3Grad_submit/` = `work_v8/`（已与线上最佳对齐；v6 备份 `PadV3Grad_submit_v6/`，v5 备份 `PadV3Grad_submit_v5/`，v3 备份 `PadV3Grad_submit_v3/`） |
 | 提交包 | [`PadV3Grad_submit.zip`](PadV3Grad_submit.zip) |
@@ -27,7 +27,9 @@
   **v6（线上，23.91）**：新增 `TBuf xfBuf_`（32KB），half/bf16 输入分块读入后用 `Cast(xfLoc, xb, RoundMode::CAST_NONE, cnt)` 向量无损转 fp32 再参与计算（`xChunk` 上限 8192），half/bf16 输出用 `Cast` 转回后 `DataCopyPad` 写出，消除标量 half/bf16 解码/编码热循环；可见用时 6.61/8.58/6.69/8.55/6.17 → **6.68/6.83/6.84/6.70/6.35**，分数 22.69 → **23.91**；
   **v8（线上，24.21）**：把 `PIPE_ALL` 全部换成细粒度事件同步——`LoadPaddings` 用 `MTE2_S` 等 paddings（x 首块另发 `MTE2_V` / `MTE2_S`），`ScatterTile` 用 `MTE2_V→Cast→V_S`、chunk 间用 `S_MTE2`，`WriteTile` 用 `S_V→Cast→V_MTE3`（float 用 `S_MTE3`）；`Duplicate(acc,0)` 与 x 首块 DMA 并行；constant 模式 flush 用 `MTE2_MTE3`/`MTE3_MTE2` 事件替代 `PIPE_ALL`；仅多 tile 复用缓冲时保留 1 个 `PIPE_ALL`。可见用时 6.634/6.720/6.624/6.534/6.044 → **6.473/6.520/6.427/6.380/5.933**，分数 23.86/23.91 → **24.21**。
   **v7（未采纳，已回滚）**：在 v6 基础上把首 tile 的 `Duplicate` 提前到 `LoadPaddings` 与 x/paddings 预取并行、首 tile 省掉一次 `PIPE_ALL`；线上 Pass **23.88**（ID 2156304，用时 6.647/6.797/6.597/6.477/6.173），低于 23.91 → 重交 `PadV3Grad_submit`（= `work_v6/`）回滚，回滚后 Pass **23.86**（ID 2156353，用时 6.634/6.720/6.624/6.534/6.044；分数受各题最佳用时基准更新影响有小幅波动）。源码保留在 `work_v7/` 作反例存档。
+  **v9/v10（未采纳，Time Limit Exceeded，已回滚）**：尝试给非 constant 路径做「小 tile + 行级跳过」提速：`blockDim` 一律取 `min(coreNum,8,yNumel)`（非 constant）/ 按行多核（constant，v9 有、v10 还原为单核）；`Process` 里 `numTiles=bnum*ceil(yNumel/(bnum*ACC_CAP))`、`tileCap=ceil(yNumel/numTiles)`（比原来 8192 的 tile 小得多 → 更多并行 + 每 tile 覆盖的 y 少）；`ScatterTile` 逐行判断 `[destBase,destBase+yLast)` 是否与当前 tile 相交，不相交则整行跳过（`while(j<cnt)` + `remRow` 记账 + 抽出的 `AdvanceOuter()`）。**结果**：v9/v10 均在可见 tc5 报 **Time Limit Exceeded**（`returncode=-9, termination=cpu_timeout`，tc1-4 被 Skipped），两次都已重交 v8 回滚。**排障**：`verify/sim_v9.py` 按新逻辑镜像（含多 block/tile/行跳过）对拍 1392 组 0 失配；另写 C++ 独立镜像 `_q6_cmirror.cpp`（同 int64/分块/while 结构，2 万组随机形状，跳过 >20000 元素的大形状）确认循环会终止且结果正确 → **逻辑本身无死循环**，TLE 疑似来自真实 kernel 里新加的多核/tile 组合与事件/缓冲区交互（或某类大形状下行扫描/分块加载量过大），原因未定位。`work_v9/`、`work_v10/` 留作反例。
 - **离线验证**：`verify/sim_v2.py` 镜像 v2 逻辑，1548 组随机 + 定例对拍 0 失配且与 v1 逐位一致；
+  `verify/sim_v9.py` 镜像 v9/v10 的「小 tile + 行跳过 + 多核 constant」逻辑（1632 组含多 block 对拍 0 失配）；
   `verify/tmp/test_half.cpp` 验证 fp16 快速转换与标准解码在全部 65536 个输入上一致。
 
 ## 目录导航
@@ -40,7 +42,8 @@
 | `PadV3Grad_submit_v3/` | v3 备份（21.64） |
 | `PadV3Grad_submit_v1/` | v1 备份（19.23） |
 | `work_v2/` ~ `work_v8/` | 优化实验副本（`work_v8` 与当前 submit 相同；v5 预取+屏障合并，v6 向量 Cast half/bf16 输入输出，v7 首 tile 屏障合并未提分已回滚，v8 细粒度事件同步） |
-| `work_v9/` | `X_TILE_BYTES` 32768 → 65536 大块 DMA 候选：提交 `6b2c9352...` Pass 50/50，但按 2026-12-24 11:37 用户指令不采纳新实验，已重交 `PadV3Grad_submit/`（v8）回滚 `6b2c941c...` Pass 24.10（波动）；仅存档 |
+| `work_v9/` | `X_TILE_BYTES` 32768 → 65536 大块 DMA 候选：提交 `6b2c9352...` Pass 50/50，但按 2026-12-24 11:37 用户指令不采纳新实验，已重交 `PadV3Grad_submit/`（v8）回滚 `6b2c941c...`；仅存档 |
+| `work_tle_skip_a/`、`work_v10/` | 「小 tile + 行级跳过 + 多核」TLE 反例（`work_tle_skip_a` = 非 constant 改动 + constant 按行多核；`work_v10` = 仅非 constant 改动），两次均 tc5 TLE 已回滚，见下方 v9/v10 说明 |
 | `work_v6_merged_barrier/` | 另一会话提交的合并屏障候选归档（基于 v5，未含 v6 向量 Cast） |
 | `优化记录_v2.md` | v2 改动、验证、踩坑与计时对比 |
 | `ref/` | 官方 PadV3Grad 参考实现（aclnn / op_api / op_host） |

@@ -100,7 +100,7 @@ git push
 | 3 | CTCLossV2 | 26.65 | Pass | `第三题/CTCLossV2_submit/`（= 线上 id `6b27f6f885ad43bbe0d79ca9`） |
 | 4 | LayerNormV3 | 33.57 | Pass | 线上最新为队友 `ltzrq1220` 提交（id `6b2b7771cab5116c9fcd06f7`，源码不可见）；归档通过版本 33.46 在 `第四题/LayerNormV3_submit/`，**不要动线上** |
 | 5 | MultilabelMarginLoss | 28.48 | Pass | `第五题/MultilabelMarginLoss_submit/`（= `work_v18/`，线上最新 id `6b2c8c0ccab5116c9f2ff154`，ID 2161634 回滚重交；v18 首测 28.12/回滚 28.48；v16 备份 `_submit_v16/`，v14 备份 `_submit_v14/`，v13 备份 `_submit_v13/`，v12 备份 `_submit_v12/`，v11 备份 `_submit_v11/`，v8 备份 `_submit_v8/`） |
-| 6 | PadV3Grad | 24.21 | Pass | `第六题/PadV3Grad_submit/`（= `work_v8/`，细粒度事件同步，id `6b2c0058cab5116c9f2112d9`；v6 备份 `_submit_v6/`，v5 备份 `_submit_v5/`，v3 备份 `_submit_v3/`） |
+| 6 | PadV3Grad | 24.21（当前 23.88~24.21 波动） | Pass | `第六题/PadV3Grad_submit/`（= `work_v8/`，细粒度事件同步，最新 id `6b2ca3cecab5116c9f6941f2`，ID 2163936；历史 id `6b2c0058cab5116c9f2112d9`；v9/v10 小 tile+行跳过+多核 TLE 反例已回滚；v6 备份 `_submit_v6/`，v5 备份 `_submit_v5/`，v3 备份 `_submit_v3/`） |
 | 7 | PReluGradUpdate | 54.58 | Pass | 队友提交，本工作区无源码，**不要动** |
 | 8 | QuantUpdateScatter | 47.69 | Pass | `第八题/QuantUpdateScatter_submit/`（= `work_v9/`，id `6b2bff35cab5116c9f1e4a24`；39.63 备份 `_submit_bak_3963/`；`work_v8` 为 V_MTE3 事件导致隐藏 TLE 的反例） |
 | 9 | StridedSliceGrad | 39.15 | Pass | `第九题/StridedSliceGrad_submit/`（= `work_v10/`，线上 id 2157183 / `6b2c0983cab5116c9f370404`；备份 `_bak_3878/`、`_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
@@ -115,4 +115,4 @@ git push
 - 第八题经验：`SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)` 在 `ProcessFastPipelined` 路径上会导致隐藏用例 TLE，改用 `PipeBarrier<PIPE_ALL>` 即 50/50 通过；后续该题不轻易用 V_MTE3 事件。第六题 `work_v8` 用细粒度事件（MTE2_S/MTE2_V/V_S/S_V/V_MTE3/S_MTE3）替换 PIPE_ALL，线上 Pass 24.21。
 - 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71，**v12 合并屏障 26.84 → v13（2 字节 dtype 向量 Cast 解码）27.42 → v14（直算向量化累加）27.60/27.78 → v16（阈值 64）27.82/27.91**；`work_v15`、`work_v17`（去 PIPE_V 屏障）反例均已回滚；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。
 - **计分公式**（CANNJudge 文档）：测试点得分 = 100/(1+ln(耗时/TBest)/ln(1.5))，题目得分为含隐藏测试点（45/50）的平均；TBest 动态刷新 → 同代码两次提交分数可差 ±0.2；可见 5 点仅约 10% 权重，提分应针对大尺寸/多目标类隐藏用例。
-- 第 6 题 `work_v7`（首 tile `Duplicate` 提前到 `LoadPaddings` 并行 + 省一次 `PIPE_ALL`）线上 Pass 23.88，未超 23.91 已回滚；`work_v7/` 留作反例存档，不要再提交该版本。现最高为 `work_v8`（24.21，细粒度事件）。
+- 第 6 题 `work_v7`（首 tile `Duplicate` 提前到 `LoadPaddings` 并行 + 省一次 `PIPE_ALL`）线上 Pass 23.88，未超 23.91 已回滚；`work_v7/` 留作反例存档，不要再提交该版本。现最高为 `work_v8`（24.21，细粒度事件）。**v9/v10**（小 tile + 行级跳过 + 多核：`blockDim=min(coreNum,8,yNumel)`、`tileCap=ceil(yNumel/(bnum*k))`、`ScatterTile` 逐行判断是否与 tile 相交并整行跳过 + `AdvanceOuter`；v9 另含 constant 按行多核）在可见 **tc5 均 Time Limit Exceeded（cpu_timeout）**，两次均已回滚 v8；`verify/sim_v9.py` 与 C++ 独立镜像 `_q6_cmirror.cpp`（2 万组随机形状）证明新循环逻辑正确且会终止 → TLE 原因未定位（疑新多核/tile 组合或事件/缓冲交互），`work_tle_skip_a/`（= 非 constant 改动 + constant 按行多核）、`work_v10/`（= 仅非 constant 改动）留作反例；`work_v9/` 为另一会话的 X_TILE_BYTES=65536 候选（Pass 50/50 未提分，已回滚存档）。
