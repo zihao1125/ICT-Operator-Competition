@@ -9,7 +9,7 @@
 
 ## 成绩快照
 
-> 以下为 2026-12-24 11:13（北京时间）记录的线上状态，不是最终榜单。加权总分 **858.08**，排名 391 / 1010（分数会随各题最佳用时更新而小幅波动）。
+> 以下为 2026-12-24 11:51（北京时间）收尾后的线上状态，不是最终榜单。加权总分 **857.48**，排名 394 / 1010；**所有题目线上代码均已回到各自历史最高分版本**，数值较历史峰值的小幅差异来自平台 TBest/负载波动（非版本回退）。
 
 | 题号 | 算子 | 状态 | 分数 | 本仓源码目录 |
 | :--: | :--- | :--: | :---: | :--- |
@@ -17,11 +17,11 @@
 | 2 | ConfusionTransposeD | ✅ Pass | 39.53 | [`第二题/`](第二题/README.md)（归档通过版本 #2091098；2026-12-24 02:01 重交恢复，重交须带自定义头 `op_host/confusion_transpose_d_shape.h`，见第 2 题 README） |
 | 3 | CTCLossV2 | ✅ Pass | 26.65 | [`第三题/`](第三题/README.md)（归档通过版本 #2091520，与线上最新一致） |
 | 4 | LayerNormV3 | ✅ Pass | 33.57 | [`第四题/`](第四题/README.md)（线上最新 33.57 由队友 ltzrq1220 提交；归档通过版本 #2098454 为 33.46） |
-| 5 | MultilabelMarginLoss | ✅ Pass | 28.52（队友 11:13 新提交） | [`第五题/`](第五题/README.md)（`work_v18` 对齐窗口全向量化；v16/v14/v13/v12/v11 备份在 `MultilabelMarginLoss_submit_v16/`、`_v14/`、`_v13/`、`_v12/`、`_v11/`） |
-| 6 | PadV3Grad | ✅ Pass | 24.21 | [`第六题/`](第六题/README.md)（`work_v8` 细粒度事件同步替换 PIPE_ALL；v6 备份 `_submit_v6/`） |
+| 5 | MultilabelMarginLoss | ✅ Pass | 28.34（= `work_v18` 最高分版本重交；峰值 28.52） | [`第五题/`](第五题/README.md)（`work_v18` 对齐窗口全向量化；v16/v14/v13/v12/v11 备份在 `MultilabelMarginLoss_submit_v16/`、`_v14/`、`_v13/`、`_v12/`、`_v11/`） |
+| 6 | PadV3Grad | ✅ Pass | 24.10（`work_v8` 最高分版本回滚重交；峰值 24.21） | [`第六题/`](第六题/README.md)（`work_v8` 细粒度事件同步替换 PIPE_ALL；v6 备份 `_submit_v6/`） |
 | 7 | PReluGradUpdate | ✅ Pass | 54.58 | 队友提交，本工作区无源码 |
 | 8 | QuantUpdateScatter | ✅ Pass | 47.69 | [`第八题/`](第八题/README.md)（`work_v9` 并行预取流水，V_MTE3 事件改 PIPE_ALL） |
-| 9 | StridedSliceGrad | ✅ Pass | 39.15 | [`第九题/`](第九题/README.md)（`work_v10` = v9 + `TILE_BYTES=90112` 扩大 dy 预取/清零块；v9 及更早备份 `_bak_3878/`、`_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
+| 9 | StridedSliceGrad | ✅ Pass | 39.18 | [`第九题/`](第九题/README.md)（`work_v10` = v9 + `TILE_BYTES=90112` 扩大 dy 预取/清零块；v9 及更早备份 `_bak_3878/`、`_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
 | 10 | SyncBatchNormGatherStats | ✅ Pass | 40.73（历史最高 41.64，波动） | [`第十题/`](第十题/README.md)（`work_v4` DMA/输出提前写；`work_v5` 去 PIPE_V 屏障未提分已回滚） |
 
 ## 目录约定
@@ -133,3 +133,5 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
 - **2026-12-24 11:28 第 9 题 UB 上限试探**：`work_v11`（`TILE_BYTES` 90112 → 94208）Pass 50/50 但 **38.82 < 39.15**，可见用时全面变慢，已按规则立即重交 `work_v10` 回滚；`work_v11/` 保留为反例。同时新增第 6 题 `work_v9` 候选（`X_TILE_BYTES` 32768 → 65536，语法与 `verify/sim.py` 137 例对拍通过，待提交验证）。
 
 - **2026-12-24 11:44 收尾（用户指令）**："每一道题就是达到之前达到的最高分即可，没必要新开始了" → 停止所有新实验提交。第 6 题实验 `work_v9` 已重交 `PadV3Grad_submit/`（v8）回滚 Pass；第 8 题 `work_v10` 事件流水候选仅离线存档不提交；第 5 题队友 27.99 低于最高分，正用 `MultilabelMarginLoss_submit/`（= `work_v18`）重交恢复；其余各题线上均为各自最高分版本代码。
+
+- **2026-12-24 11:51 收尾确认**：第 5 题用 `MultilabelMarginLoss_submit/`（= `work_v18`）重交 `6b2c95eccab5116c9f48dd2d` Pass 50/50、28.34（队友上一版 27.99 已恢复）；第 6 题回滚 `6b2c941c...` Pass 24.10；第 9 题 `6b2c9164...` Pass 39.18。总分 **857.48 / 394**，本账号配额 29/50。十题线上代码全部为各自最高分版本，按用户指令不再启动新实验。
