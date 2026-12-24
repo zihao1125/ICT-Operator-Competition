@@ -189,14 +189,15 @@ public:
     __aicore__ inline void Process();
 
 private:
-    __aicore__ inline float RowLoss(int32_t c, int32_t k, __ubuf__ float* xRow, __ubuf__ int32_t* tRow,
-                                    __ubuf__ int32_t* outRow);
+    __aicore__ inline float RowLoss(int32_t c, int32_t k, LocalTensor<float> xBaseF, __ubuf__ float* xRow,
+                                    __ubuf__ int32_t* tRow, __ubuf__ int32_t* outRow, int32_t rowOff);
     __aicore__ inline void BatchCopyIn(int64_t r0, int32_t xCnt, int32_t tCnt);
     __aicore__ inline void BatchCopyOut(int64_t r0, int32_t oCnt, int32_t yCnt, int64_t yOff);
 
     TPipe pipe_;
     TBuf<TPosition::VECCALC> xfBuf_;    // 2 字节 dtype：批量 x 的 fp32 解码缓冲（向量 Cast）
     TBuf<TPosition::VECCALC> accBuf_;   // 直算向量化累加缓冲（VEC_CHUNK * fp32）
+    TBuf<TPosition::VECCALC> redBuf_;   // ReduceSum 结果小块
     TBuf<TPosition::VECCALC> wtBuf_;    // C * int32 (cnt / 排序权重)
     TBuf<TPosition::VECCALC> posBuf_;   // C * int32 目标/非目标位置索引
     TBuf<TPosition::VECCALC> xBatch_;   // 批量 x
@@ -266,8 +267,11 @@ __aicore__ inline void MultilabelMarginLoss<T>::Init(GM_ADDR x, GM_ADDR target, 
         pipe_.InitBuffer(xfBuf_, 32U);
     }
     pipe_.InitBuffer(accBuf_, static_cast<uint32_t>(VEC_CHUNK) * 4U);
+    pipe_.InitBuffer(redBuf_, 64U);
     pipe_.InitBuffer(wtBuf_, cBytes);
-    pipe_.InitBuffer(posBuf_, cBytes);
+    // posBuf_ 复用为向量累加的临时缓冲：至少 VEC_CHUNK 个 float，另留 64B 余量给 ReduceSum 内部临时空间
+    const uint32_t tmpBytes = (cBytes > static_cast<uint32_t>(VEC_CHUNK) * 4U) ? cBytes : static_cast<uint32_t>(VEC_CHUNK) * 4U;
+    pipe_.InitBuffer(posBuf_, tmpBytes + 64U);
     pipe_.InitBuffer(xBatch_, xBufBytes);
     pipe_.InitBuffer(tBatch_, tBufBytes);
     pipe_.InitBuffer(oBatch_, oBufBytes);
@@ -343,13 +347,13 @@ __aicore__ inline void MultilabelMarginLoss<T>::BatchCopyOut(int64_t r0, int32_t
 
 template <typename T>
 __aicore__ inline float MultilabelMarginLoss<T>::RowLoss(int32_t c, int32_t k,
-                                                          __ubuf__ float* xRow, __ubuf__ int32_t* tRow,
-                                                          __ubuf__ int32_t* outRow)
+                                                          LocalTensor<float> xBaseF, __ubuf__ float* xRow,
+                                                          __ubuf__ int32_t* tRow,
+                                                          __ubuf__ int32_t* outRow, int32_t rowOff)
 {
-    for (int32_t j = 0; j < c; ++j) {
-        wt_[j] = 0;
-    }
+    // 1) 统计目标类计数：直接累加到 is_target 行缓冲（oBatch_ 批首已整体清零），并记录前 VEC_TARGET_MAX 个目标类下标
     int32_t tCount = 0;
+    int32_t tgtIdx[VEC_TARGET_MAX];
     const int32_t kk = (k > 0) ? k : 0;
     for (int32_t j = 0; j < kk; ++j) {
         const int32_t v = tRow[j];
@@ -357,118 +361,124 @@ __aicore__ inline float MultilabelMarginLoss<T>::RowLoss(int32_t c, int32_t k,
             break;
         }
         if (v < c) {
-            if (wt_[v] == 0) {
+            if (outRow[v] == 0) {
+                if (tCount < VEC_TARGET_MAX) {
+                    tgtIdx[tCount] = v;
+                }
                 tCount += 1;
             }
-            wt_[v] += 1;
+            outRow[v] = outRow[v] + 1;
         }
     }
     const int32_t oCount = c - tCount;
     const bool doCalc = (tCount > 0 && oCount > 0);
     const bool direct = doCalc && (tCount <= VEC_TARGET_MAX);
-
-    // x 行已统一为连续 fp32（fp32 输入直接用批内缓冲；2 字节输入由 BatchCopyIn 向量 Cast 解码），
-    // 可直接作为 key 使用（HeapSort 原地重排无副作用）
-    __ubuf__ float* keyp = xRow;
-    // pos_ 复用为 fp32 缓冲：直算路径下从偏移 0 起存非目标类 x 值（保证向量对齐）
-    __ubuf__ float* posf = reinterpret_cast<__ubuf__ float*>(pos_);
-    // 目标类的 base = 1 - x[l] 与权重 wf = cnt[l] 存标量栈数组（tCount <= VEC_TARGET_MAX）
-    float baseA[VEC_TARGET_MAX];
-    float wfA[VEC_TARGET_MAX];
-
-    // 单趟：写 is_target 输出 + 拆出目标类 (base, wf) / 非目标类 x 值
-    int32_t tIdx = 0;
-    int32_t oIdx = 0;
-    for (int32_t j = 0; j < c; ++j) {
-        const int32_t wj = wt_[j];
-        outRow[j] = wj;
-        if (!doCalc) {
-            continue;
-        }
-        const float kv = keyp[j];
-        if (direct) {
-            if (wj > 0) {
-                baseA[tIdx] = 1.0f - kv;
-                wfA[tIdx] = static_cast<float>(wj);
-                ++tIdx;
-            } else {
-                posf[oIdx++] = kv;
-            }
-        }
+    if (!doCalc) {
+        return 0.0f;
     }
-
-    float loss = 0.0f;
-    if (doCalc) {
-        if (direct) {
-            // 直算路径向量化：对每个目标类 q，acc += max(0, nf + base[q]) * wf[q]
-            // （nf = 非目标类 x 值向量，位于 posBuf_ 起始；按 VEC_CHUNK 分块累加，剩最后标量求和）
-            LocalTensor<float> nfLoc = posBuf_.Get<float>();
-            LocalTensor<float> tmpLoc = wtBuf_.Get<float>();   // wt_ 计数已消费完，复用为临时向量
+    if (direct) {
+        // 目标类的 base = 1 - x[l]、权重 wf = cnt[l] 放标量栈数组
+        float baseA[VEC_TARGET_MAX];
+        float wfA[VEC_TARGET_MAX];
+        for (int32_t q = 0; q < tCount; ++q) {
+            const int32_t l = tgtIdx[q];
+            baseA[q] = 1.0f - xRow[l];
+            wfA[q] = static_cast<float>(outRow[l]);
+        }
+        // 2) 对齐中段：只对 32B 对齐、整块落在行内的元素做向量运算；
+        //    行首/行尾不足 8 个元素的位置（≤14 个）用标量计算。
+        const int32_t a0 = (rowOff + 7) & ~7;
+        const int32_t aEnd = (rowOff + c) & ~7;
+        float sum = 0.0f;
+        if (a0 < aEnd) {
+            const int32_t mlen = aEnd - a0;
+            LocalTensor<float> tmpLoc = posBuf_.Get<float>();
             LocalTensor<float> accLoc = accBuf_.Get<float>();
-            SetFlag<HardEvent::S_V>(EVENT_ID0);
-            WaitFlag<HardEvent::S_V>(EVENT_ID0);               // 标量写入 posf/baseA/wfA 后再进向量单元
-            float sum = 0.0f;
-            for (int32_t s = 0; s < oCount; s += VEC_CHUNK) {
-                const int32_t rem = oCount - s;
+            LocalTensor<float> redLoc = redBuf_.Get<float>();
+            for (int32_t s = 0; s < mlen; s += VEC_CHUNK) {
+                const int32_t rem = mlen - s;
                 const int32_t clen = (rem < VEC_CHUNK) ? rem : VEC_CHUNK;
-                LocalTensor<float> nfChunk = nfLoc[s];
-                Adds(accLoc, nfChunk, baseA[0], clen);
-                PipeBarrier<PIPE_V>();
+                LocalTensor<float> xc = xBaseF[a0 + s];
+                Adds(accLoc, xc, baseA[0], clen);
                 Maxs(accLoc, accLoc, 0.0f, clen);
-                PipeBarrier<PIPE_V>();
                 Muls(accLoc, accLoc, wfA[0], clen);
-                PipeBarrier<PIPE_V>();
                 for (int32_t q = 1; q < tCount; ++q) {
-                    Adds(tmpLoc, nfChunk, baseA[q], clen);
-                    PipeBarrier<PIPE_V>();
+                    Adds(tmpLoc, xc, baseA[q], clen);
                     Maxs(tmpLoc, tmpLoc, 0.0f, clen);
-                    PipeBarrier<PIPE_V>();
                     Muls(tmpLoc, tmpLoc, wfA[q], clen);
-                    PipeBarrier<PIPE_V>();
                     Add(accLoc, accLoc, tmpLoc, clen);
-                    PipeBarrier<PIPE_V>();
                 }
+                ReduceSum(redLoc, accLoc, tmpLoc, clen);
                 SetFlag<HardEvent::V_S>(EVENT_ID0);
                 WaitFlag<HardEvent::V_S>(EVENT_ID0);
+                sum += redLoc.GetValue(0);
+                // 减去该块内目标类位置（目标类不参与求和；acc 中该位置值 = g(x_target)）
                 __ubuf__ float* accp = reinterpret_cast<__ubuf__ float*>(accLoc.GetPhyAddr());
-                for (int32_t p = 0; p < clen; ++p) {
-                    sum += accp[p];
+                for (int32_t q = 0; q < tCount; ++q) {
+                    const int32_t gpos = rowOff + tgtIdx[q];
+                    if (gpos >= a0 + s && gpos < a0 + s + clen) {
+                        sum -= accp[gpos - (a0 + s)];
+                    }
                 }
-                if (s + VEC_CHUNK < oCount) {
+                if (s + VEC_CHUNK < mlen) {
                     SetFlag<HardEvent::S_V>(EVENT_ID0);
                     WaitFlag<HardEvent::S_V>(EVENT_ID0);
                 }
             }
-            loss = sum / static_cast<float>(c);
-        } else {
-            HeapSort(keyp, wt_, c);
-            float sum = 0.0f;
-            float sumComp = 0.0f;
-            float prefCnt = 0.0f;
-            float prefWX = 0.0f;
-            float prefComp = 0.0f;
-            int32_t p = 0;
-            for (int32_t i = 0; i < c; ++i) {
-                if (wt_[i] == 0) {
-                    const float a = keyp[i] + 1.0f;
-                    while (p < c && keyp[p] < a) {
-                        const int32_t w = wt_[p];
-                        if (w != 0) {
-                            prefCnt += static_cast<float>(w);
-                            KahanAdd(prefWX, prefComp, static_cast<float>(w) * keyp[p]);
-                        }
-                        ++p;
-                    }
-                    const float f = a * prefCnt - prefWX;
-                    KahanAdd(sum, sumComp, f);
+        }
+        // 3) 行首/行尾非对齐元素标量计算（跳过目标类位置）
+        for (int32_t p = rowOff; p < rowOff + c; ++p) {
+            if (p >= a0 && p < aEnd) {
+                p = aEnd - 1;  // 跳过中段（下一轮从 aEnd 继续）
+                continue;
+            }
+            const int32_t j = p - rowOff;
+            if (outRow[j] != 0) {
+                continue;
+            }
+            const float xv = xRow[j];
+            float g = 0.0f;
+            for (int32_t q = 0; q < tCount; ++q) {
+                const float d = xv + baseA[q];
+                if (d > 0.0f) {
+                    g += d * wfA[q];
                 }
             }
-            loss = sum / static_cast<float>(c);
+            sum += g;
+        }
+        // 标量已读完 acc/reduce 结果，下一行向量写 accBuf_/posBuf_ 前先做 S->V 同步
+        SetFlag<HardEvent::S_V>(EVENT_ID0);
+        WaitFlag<HardEvent::S_V>(EVENT_ID0);
+        return sum / static_cast<float>(c);
+    }
+    // 4) 目标类较多：权重拷到 wt_ 后走堆排序 + 前缀和（标量，稀有路径）
+    for (int32_t j = 0; j < c; ++j) {
+        wt_[j] = outRow[j];
+    }
+    HeapSort(xRow, wt_, c);
+    float sum = 0.0f;
+    float sumComp = 0.0f;
+    float prefCnt = 0.0f;
+    float prefWX = 0.0f;
+    float prefComp = 0.0f;
+    int32_t p = 0;
+    for (int32_t i = 0; i < c; ++i) {
+        if (wt_[i] == 0) {
+            const float a = xRow[i] + 1.0f;
+            while (p < c && xRow[p] < a) {
+                const int32_t w = wt_[p];
+                if (w != 0) {
+                    prefCnt += static_cast<float>(w);
+                    KahanAdd(prefWX, prefComp, static_cast<float>(w) * xRow[p]);
+                }
+                ++p;
+            }
+            const float f = a * prefCnt - prefWX;
+            KahanAdd(sum, sumComp, f);
         }
     }
-    return loss;
+    return sum / static_cast<float>(c);
 }
-
 template <typename T>
 __aicore__ inline void MultilabelMarginLoss<T>::Process()
 {
@@ -493,15 +503,27 @@ __aicore__ inline void MultilabelMarginLoss<T>::Process()
             rows = batchRows_;
         }
         BatchCopyIn(r0, rows * c, rows * k);
+        // is_target 批缓冲整体清零（随后各行的目标类计数按稀疏位置累加到对应行）
+        LocalTensor<float> oBatchF = oBatch_.Get<float>();
+        Duplicate(oBatchF, 0.0f, rows * c);
+        SetFlag<HardEvent::V_S>(EVENT_ID0);
+        WaitFlag<HardEvent::V_S>(EVENT_ID0);
+        LocalTensor<float> xBaseF;
+        if constexpr (sizeof(T) == 2) {
+            xBaseF = xfBuf_.Get<float>();
+        } else {
+            xBaseF = xBatch_.Get<float>();
+        }
         for (int32_t i = 0; i < rows; ++i) {
             __ubuf__ int32_t* outRow = ob_ + static_cast<int64_t>(i) * c;
+            const int32_t rowOff = i * c;
             __ubuf__ float* xRowF;
             if constexpr (sizeof(T) == 2) {
-                xRowF = xf_ + static_cast<int64_t>(i) * c;
+                xRowF = xf_ + static_cast<int64_t>(rowOff);
             } else {
-                xRowF = reinterpret_cast<__ubuf__ float*>(xb_ + static_cast<int64_t>(i) * c * dbytes_);
+                xRowF = reinterpret_cast<__ubuf__ float*>(xb_ + static_cast<int64_t>(rowOff) * dbytes_);
             }
-            const float loss = RowLoss(c, k, xRowF, tb_ + static_cast<int64_t>(i) * k, outRow);
+            const float loss = RowLoss(c, k, xBaseF, xRowF, tb_ + static_cast<int64_t>(i) * k, outRow, rowOff);
             if (red_ == 0) {
                 if (dt_ == 1) {
                     reinterpret_cast<__ubuf__ float*>(yb_)[i] = loss;

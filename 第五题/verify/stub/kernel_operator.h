@@ -118,6 +118,10 @@ template <typename T>
 __aicore__ inline void Sub(const LocalTensor<T>& dst, const LocalTensor<T>& s0, const LocalTensor<T>& s1, int32_t count)
 { (void)dst; (void)s0; (void)s1; (void)count; }
 template <typename T>
+__aicore__ inline void ReduceSum(const LocalTensor<T>& dst, const LocalTensor<T>& src,
+                                 const LocalTensor<T>& work, int32_t count)
+{ (void)dst; (void)src; (void)work; (void)count; }
+template <typename T>
 __aicore__ inline void Adds(const LocalTensor<T>& dst, const LocalTensor<T>& src, T scalar, int32_t count)
 { (void)dst; (void)src; (void)scalar; (void)count; }
 template <typename T>
