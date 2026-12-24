@@ -43,7 +43,8 @@
     - P0b（entry 里 `GET_TILING_DATA_WITH_STRUCT` 之后、`Init` 之前 return）：tc1 = **3.45µs** → **`Init`（9 次 `InitBuffer`+4 次 `SetGlobalBuffer`）约 0.45µs**，tiling 拷贝+entry ≈ 0.34µs（TBest tc1 = 3.11µs）；
     - P1（跳过 `RowLoss`）：tc1 = **4.30µs** → 全部 DMA+屏障+批循环 ≈ 0.40µs；**`RowLoss` ≈ 2.0µs（tc1）**。
   - **v23（未采纳，Runtime Error，已回滚）**：v18 + mean/sum 在 `N>=2` 按行多核（`blockDim=min(N,coreNum,8)`，workspace 512B：0..255B 软同步 flag、256..287B 各核部分和），循环结束后各核先清零自己 32B flag 块并写部分和，再调 **软件 `SyncAll<true>(gmWorkspace, ubWorkspace, usedCores)`**（`KERNEL_TYPE_AIV_ONLY` 下硬同步会卡死，软同步是文档给出的纯 Vector 方案），0 号核读回归约。可见 tc1 直接 **Runtime Error**（`ACL error 507057` = `ACL_ERROR_RT_SUSPECT_REMOTE_ERROR`，含义为对端/当前 Device 内存访问越界；也可能是同步等不齐超时）。`work_v23/` 留作反例。
-  - **v24（未采纳，Runtime Error，已回滚）**：v23 + 按文档在 `Process` 最开始把 workspace 256B flag 区整体清零（每个核 `DataCopyPad` 256B，避免与 flag 写入竞争）。tc1 仍 `Runtime Error`（同样 ACL 507057）。说明问题不在 flag 初始化；结合 soft SyncAll 实现（读本核 slot→+1→写回→自旋读全部 slot 计数），怀疑是 **flag 布局/UB workspace 对齐** 或 **workspace 实际不可用/大小不符**——需要再用「v18+仅做一次 workspace 写入」的探针区分「workspace 不可写」还是「SyncAll 用法不对」。`work_v24/` 留作反例。
+  - **v24（未采纳，Runtime Error，已回滚）**：v23 + 按文档在 `Process` 最开始把 workspace 256B flag 区整体清零（每个核 `DataCopyPad` 256B，避免与 flag 写入竞争）。tc1 仍 `Runtime Error`（同样 ACL 507057）。`work_v24/` 留作反例。
+  - **Pws 探针（关键，已回滚）**：v18 + `GetWorkspaceSize=512` + 仅在 `Process` 开头对 workspace 做一次写入（256B `DataCopyPad` + 4B float，**无 SyncAll、无多核**）→ tc1 直接 **Runtime Error（ACL 507057）**。**结论：本比赛判题环境里 `workspace` 不可用（写入即 Device 内存越界），因此 v20/v23/v24 的 RE 根因都是 workspace 写入，而不是 SyncAll 本身**；跨核归约不能用 workspace（Q3 的 workspace 写入是条件分支，线上用例可能未触发，不能作为反例）。→ 多核 mean/sum 若继续，只能走 **对 y 的 `SetAtomicAdd`（要求 y 初值为 0）** 或 **硬 SyncAll + 用 `is_target` 输出区暂存部分和** 等不依赖 workspace 的方案。`_probes/q5_pws` 留档。
   - **v22（未采纳，已回滚）**：v18 + 合并缓冲把 `InitBuffer` 从 9 次降到 3 次（float 组 `fBuf_`: xf|acc|red|tmp；int32 组 `iBuf_`: wt|tBatch|oBatch；T 组 `xBuf_`: xBatch|yBatch），变量改为成员 `LocalTensor`，各段 32B 对齐取整。线上 Pass **28.21**（ID 2161625；6.143/5.457/6.777/6.237/7.960），与 v18 持平 → 回滚 v18。**说明 `InitBuffer` 次数不是 Init 0.45µs 的主因**（可能是 `TPipe` 构造 / `SetGlobalBuffer` / kernel prologue）。`work_v22/` 留作反例。
 - 离线验证：`verify/sim_v2.py` / `sim_v11.py` 逐用例对拍，0 失配（最大误差 ~1e-5 量级）。
 
@@ -59,7 +60,7 @@
 | `MultilabelMarginLoss_submit_v11/` | v11 备份（26.71，回滚点） |
 | `MultilabelMarginLoss_submit_v8/` | v8 备份（24.09，回滚点） |
 | `MultilabelMarginLoss_submit_v1/` | v1 备份（17.95） |
-| `work_v2/` ~ `work_v24/` | 各轮优化实验副本（`work_v10`/`work_v11` 为 v9 隐藏 WA 修复 + 批量 DMA 优化；`work_v12` 合并屏障；`work_v13` 向量 Cast 解码；`work_v14` 直算向量化；`work_v15` 反例；`work_v16` 阈值 64；`work_v17` 去屏障反例；`work_v18` 对齐窗口全向量化（当前 submit）；`work_v19` 越界窗口反例；`work_v20` 硬 SyncAll 多核反例（RE）；`work_v21` 去逐行同步反例；`work_v22` 合并 InitBuffer；`work_v23`/`work_v24` 软 SyncAll 多核 mean/sum 反例（RE）；`work_v15_nocompact` 未提交草稿） |
+| `work_v2/` ~ `work_v24/` | 各轮优化实验副本（`work_v10`/`work_v11` 为 v9 隐藏 WA 修复 + 批量 DMA 优化；`work_v12` 合并屏障；`work_v13` 向量 Cast 解码；`work_v14` 直算向量化；`work_v15` 反例；`work_v16` 阈值 64；`work_v17` 去屏障反例；`work_v18` 对齐窗口全向量化（当前 submit）；`work_v19` 越界窗口反例；`work_v20` 硬 SyncAll 多核反例（RE）；`work_v21` 去逐行同步反例；`work_v22` 合并 InitBuffer；`work_v23`/`work_v24` 软 SyncAll 多核 mean/sum 反例（RE；根因是 workspace 不可写，见 Pws 探针）；`work_v15_nocompact` 未提交草稿） |
 | `code/`、`code_tmp/` | 模板工程 / 中间实验代码 |
 | `verify/sim.py`、`sim_v2.py`、`sim_v11.py`、`stub/` | 离线模拟对拍与桩头文件 |
 | `template.zip` | 模板压缩包 |
