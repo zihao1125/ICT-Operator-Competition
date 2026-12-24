@@ -40,6 +40,7 @@
 | `PadV3Grad_submit_v3/` | v3 备份（21.64） |
 | `PadV3Grad_submit_v1/` | v1 备份（19.23） |
 | `work_v2/` ~ `work_v8/` | 优化实验副本（`work_v8` 与当前 submit 相同；v5 预取+屏障合并，v6 向量 Cast half/bf16 输入输出，v7 首 tile 屏障合并未提分已回滚，v8 细粒度事件同步） |
+| `work_v9/` | `X_TILE_BYTES` 32768 → 65536 大块 DMA 候选：提交 `6b2c9352...` Pass 50/50，但按 2026-12-24 11:37 用户指令不采纳新实验，已重交 `PadV3Grad_submit/`（v8）回滚 `6b2c941c...` Pass 24.10（波动）；仅存档 |
 | `work_v6_merged_barrier/` | 另一会话提交的合并屏障候选归档（基于 v5，未含 v6 向量 Cast） |
 | `优化记录_v2.md` | v2 改动、验证、踩坑与计时对比 |
 | `ref/` | 官方 PadV3Grad 参考实现（aclnn / op_api / op_host） |
@@ -50,3 +51,5 @@
 
 - Ascend C kernel 禁止 `float` 与 `unsigned int` 直接互转：`static_cast<float>(uint32_t)` 编译报错，
   需先转 `int32_t` 再转 `float`。
+
+> 2026-12-24 11:37 起停止新实验：线上与 `submit/` 保持最高分版本 `work_v8`，分数波动（24.21 ↔ 24.10）来自平台 TBest/负载。
