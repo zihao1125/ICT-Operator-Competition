@@ -61,7 +61,7 @@ git push
 - 第 2、3 题源码已归档在 `第二题/`、`第三题/`，分别与线上最新通过提交（`6b27f11a...`、`6b27f6f8...`）对应；第 7 题仍无源码。
 - **第 2 题重交注意**：模板不含 `op_host/confusion_transpose_d_shape.h`（代码 `#include` 了它）；通过 API 重交时 `files` 必须额外包含该自定义头文件，否则 Compile Error。2026-12-24 02:01 已按此重交 Pass 39.53（id `6b2c0c75cab5116c9f3e21c5`，ID 2157405）。
 - 所有 `work_*` 实验目录、`.workbuddy/memory/` 历史日志均为存档，**不要删除**。
-- 本地 `submit/` 已与线上最佳同步：`第五题/MultilabelMarginLoss_submit/` = `work_v18/`（28.12~28.48，对齐窗口全向量化）；`第六题/PadV3Grad_submit/` = `work_v8/`（24.21，细粒度事件同步）；`第九题/StridedSliceGrad_submit/` = `work_v9/`（39.15）。改动前仍应先用 API 或 `verify/` 比对。
+- 本地 `submit/` 已与线上最佳同步：`第五题/MultilabelMarginLoss_submit/` = `work_v18/`（28.12~28.48，对齐窗口全向量化）；`第六题/PadV3Grad_submit/` = `work_v8/`（24.21，细粒度事件同步）；`第九题/StridedSliceGrad_submit/` = `work_v10/`（39.15，v9 备份 `_bak_3878/`）。改动前仍应先用 API 或 `verify/` 比对。
 - 第 5 题 `work_v11` 建立在 `work_v7`/`work_v9` 的批量 DMA 路径上，而 `work_v9` 线上出现过隐藏测试点 WA（可见 5/5 Pass，整体 Wrong Answer；补 `PipeBarrier` 无效）；未定位前**不要提交**批量 DMA 版本。
 
 ## 5. 提分与回滚规则（强制，任何 AI 必须遵守）
@@ -103,13 +103,13 @@ git push
 | 6 | PadV3Grad | 24.21 | Pass | `第六题/PadV3Grad_submit/`（= `work_v8/`，细粒度事件同步，id `6b2c0058cab5116c9f2112d9`；v6 备份 `_submit_v6/`，v5 备份 `_submit_v5/`，v3 备份 `_submit_v3/`） |
 | 7 | PReluGradUpdate | 54.58 | Pass | 队友提交，本工作区无源码，**不要动** |
 | 8 | QuantUpdateScatter | 47.69 | Pass | `第八题/QuantUpdateScatter_submit/`（= `work_v9/`，id `6b2bff35cab5116c9f1e4a24`；39.63 备份 `_submit_bak_3963/`；`work_v8` 为 V_MTE3 事件导致隐藏 TLE 的反例） |
-| 9 | StridedSliceGrad | 39.15 | Pass | `第九题/StridedSliceGrad_submit/`（= `work_v9/`，线上 id 2157183；备份 `_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
+| 9 | StridedSliceGrad | 39.15 | Pass | `第九题/StridedSliceGrad_submit/`（= `work_v10/`，线上 id 2157183 / `6b2c0983cab5116c9f370404`；备份 `_bak_3878/`、`_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
 | 10 | SyncBatchNormGatherStats | 40.73 | Pass | `第十题/SyncBatchNormGatherStats_submit/`（= `work_v4/`，id `6b2bfc8ecab5116c9f17c0e4`；历史最高 41.64；`work_v5` 去 PIPE_V 屏障未提分已回滚；旧版备份 `_submit_bak_3972/`） |
 
-- 团队加权总分约 858，排名 392/1009（2026-12-24 11:05 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
+- 团队加权总分 858.08，排名 391/1010（2026-12-24 11:13 北京时间，非最终榜单；分数随各题最佳用时小幅波动）。
 - **配额状态**：2026-12-24 周期已用约 26/50（含本账号张艺箫约 14/50；重置 2026-12-24 16:00Z = 北京时间 12-25 00:00）；按“单题单版本、逐个对比”提交，一次只动一题。
 - **第 5 题现状与瓶颈（v18，28.48）**：`work_v18` 对齐窗口全向量化（`work_v19` 越界窗口反例 27.78、`work_v20` 硬 `SyncAll()` 多核 RE 反例、`work_v21` 去逐行同步反例 28.04、`work_v22` 合并 InitBuffer 28.21 均未超）；探针测得固定开销 P0 3.90µs（Init≈0.45、tiling+entry≈0.34），DMA+屏障≈0.40µs，**RowLoss≈2.0µs 是主要差距**（全站 60+ 队可见用时 ~3.5-4.0µs，我们 5.5-8.0µs）。**教训：AIV_ONLY 纯 Vector 算子不能用硬 `SyncAll()`（需 `KERNEL_TYPE_MIX_AIV_1_0`）；`work_v23` 用 soft `SyncAll<true>(gmWorkspace, ubWorkspace, usedCores)`（workspace 512B 分区：flag 0..255B + 部分和 256..287B、`ubWorkspace` 256B）在 tc1 仍 `Runtime Error`（ACL 507057 = Device 内存越界/对端异常，疑似 flag 初始化只清了自己 32B 块或布局/屏障问题）→ 多核 mean/sum 仍未打通，后续若要继续需按文档「每个核初始化全部 `GetBlockNum()*32B` flag」再试。**
-- 提分方向：六道自有题（p1/p5/p6/p8/p9/p10）的可见用时距榜首约 3.4μs 的启动下限仍有 1~2 倍差距，主要靠减少串行 GM 往返（并行预取/突发读）、减少 `PipeBarrier<PIPE_ALL>`、缩小标量循环来提速；用户目标为冲前 60（约需 1458+ 分）。
+- 提分方向：六道自有题（p1/p5/p6/p8/p9/p10）的可见用时距榜首约 3.4μs 的启动下限仍有 1~2 倍差距，主要靠减少串行 GM 往返（并行预取/突发读）、减少 `PipeBarrier<PIPE_ALL>`、缩小标量循环来提速；用户目标为冲前 60（约需 1463+ 分）。第 9 题已验证扩大 UB 数据块有效（`TILE_BYTES` 65536 → 90112，38.78 → 39.15），UB 192KB 仍有约 15KB 余量，可继续试探 94208/97280；第 2 题重交必须带 `op_host/confusion_transpose_d_shape.h`。
 - 第八题经验：`SetFlag/WaitFlag<HardEvent::V_MTE3>(EVENT_ID0)` 在 `ProcessFastPipelined` 路径上会导致隐藏用例 TLE，改用 `PipeBarrier<PIPE_ALL>` 即 50/50 通过；后续该题不轻易用 V_MTE3 事件。第六题 `work_v8` 用细粒度事件（MTE2_S/MTE2_V/V_S/S_V/V_MTE3/S_MTE3）替换 PIPE_ALL，线上 Pass 24.21。
 - 第 5 题 v9 隐藏 WA 已定位（`RowLoss` 原地排序后写 is_target），v11 已修复并线上 Pass 26.71，**v12 合并屏障 26.84 → v13（2 字节 dtype 向量 Cast 解码）27.42 → v14（直算向量化累加）27.60/27.78 → v16（阈值 64）27.82/27.91**；`work_v15`、`work_v17`（去 PIPE_V 屏障）反例均已回滚；后续批量 DMA 版本可放心迭代，但改 `RowLoss` 仍必须过 `verify/sim_v11.py`。
 - **计分公式**（CANNJudge 文档）：测试点得分 = 100/(1+ln(耗时/TBest)/ln(1.5))，题目得分为含隐藏测试点（45/50）的平均；TBest 动态刷新 → 同代码两次提交分数可差 ±0.2；可见 5 点仅约 10% 权重，提分应针对大尺寸/多目标类隐藏用例。

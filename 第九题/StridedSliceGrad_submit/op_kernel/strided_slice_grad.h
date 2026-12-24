@@ -33,7 +33,7 @@ using namespace AscendC;
 
 constexpr int32_t MAX_AXES = 16;
 constexpr int32_t MAX_FINAL = 24;
-constexpr int32_t TILE_BYTES = 65536;
+constexpr int32_t TILE_BYTES = 90112;   // 2*88KB + 1KB specBuf < 192KB UB（更大 dy 预取/清零块）
 
 __aicore__ inline int64_t FloorDivI(int64_t a, int64_t b)
 {

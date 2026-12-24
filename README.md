@@ -9,7 +9,7 @@
 
 ## 成绩快照
 
-> 以下为 2026-12-24 11:05（北京时间）记录的线上状态，不是最终榜单。加权总分 **858.05**，排名 392 / 1009（分数会随各题最佳用时更新而小幅波动）。
+> 以下为 2026-12-24 11:13（北京时间）记录的线上状态，不是最终榜单。加权总分 **858.08**，排名 391 / 1010（分数会随各题最佳用时更新而小幅波动）。
 
 | 题号 | 算子 | 状态 | 分数 | 本仓源码目录 |
 | :--: | :--- | :--: | :---: | :--- |
@@ -17,11 +17,11 @@
 | 2 | ConfusionTransposeD | ✅ Pass | 39.53 | [`第二题/`](第二题/README.md)（归档通过版本 #2091098；2026-12-24 02:01 重交恢复，重交须带自定义头 `op_host/confusion_transpose_d_shape.h`，见第 2 题 README） |
 | 3 | CTCLossV2 | ✅ Pass | 26.65 | [`第三题/`](第三题/README.md)（归档通过版本 #2091520，与线上最新一致） |
 | 4 | LayerNormV3 | ✅ Pass | 33.57 | [`第四题/`](第四题/README.md)（线上最新 33.57 由队友 ltzrq1220 提交；归档通过版本 #2098454 为 33.46） |
-| 5 | MultilabelMarginLoss | ✅ Pass | 28.48 | [`第五题/`](第五题/README.md)（`work_v18` 对齐窗口全向量化；v16/v14/v13/v12/v11 备份在 `MultilabelMarginLoss_submit_v16/`、`_v14/`、`_v13/`、`_v12/`、`_v11/`） |
+| 5 | MultilabelMarginLoss | ✅ Pass | 28.52（队友 11:13 新提交） | [`第五题/`](第五题/README.md)（`work_v18` 对齐窗口全向量化；v16/v14/v13/v12/v11 备份在 `MultilabelMarginLoss_submit_v16/`、`_v14/`、`_v13/`、`_v12/`、`_v11/`） |
 | 6 | PadV3Grad | ✅ Pass | 24.21 | [`第六题/`](第六题/README.md)（`work_v8` 细粒度事件同步替换 PIPE_ALL；v6 备份 `_submit_v6/`） |
 | 7 | PReluGradUpdate | ✅ Pass | 54.58 | 队友提交，本工作区无源码 |
 | 8 | QuantUpdateScatter | ✅ Pass | 47.69 | [`第八题/`](第八题/README.md)（`work_v9` 并行预取流水，V_MTE3 事件改 PIPE_ALL） |
-| 9 | StridedSliceGrad | ✅ Pass | 39.15 | [`第九题/`](第九题/README.md)（`work_v9` 规格+dy 并行预取、清零重叠、UB 直接写出、步长散点事件流水；备份 `_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
+| 9 | StridedSliceGrad | ✅ Pass | 39.15 | [`第九题/`](第九题/README.md)（`work_v10` = v9 + `TILE_BYTES=90112` 扩大 dy 预取/清零块；v9 及更早备份 `_bak_3878/`、`_bak_3870/`、`_bak_3613/`、`_bak_3401/`） |
 | 10 | SyncBatchNormGatherStats | ✅ Pass | 40.73（历史最高 41.64，波动） | [`第十题/`](第十题/README.md)（`work_v4` DMA/输出提前写；`work_v5` 去 PIPE_V 屏障未提分已回滚） |
 
 ## 目录约定
@@ -125,3 +125,5 @@ g++ -std=c++17 -Wall -Wextra -fsyntax-only -I verify/stub -I op_kernel op_kernel
 ## 版权与参考
 
 各题 `ref/`、`参考资料_*` 下的内容来自 CANN / TensorFlow 等开源项目的官方实现或公开文档，版权归原项目所有，仅作学习参考；其余为本团队参赛代码。
+
+- **2026-12-24 11:13 状态（本会话同步）**：第 9 题 `work_v10`（`TILE_BYTES` 65536 → 90112，2×88KB 数据 + 1KB specBuf）线上 Pass 50/50 **39.15**（v9 38.78 → +0.37，可见 6.513/5.443/4.987/5.460/5.280），已备份 v9 为 `StridedSliceGrad_submit_bak_3878/` 并同步 `submit/`、`submit.zip`、第九题 README 与 AGENTS 基线；第 2 题 `work_v1` 编译错误根因确认为在线工程缺少自定义头 `op_host/confusion_transpose_d_shape.h`（本会话 7 文件提交脚本未包含它），队友 02:01 带该头重交已 Pass **39.53/39.52**，`第二题/work_v1/` 保留为反例；第 5 题队友 11:09 一次 Runtime Error 已由其 11:13 提交 `6b2c8dbecab5116c9f3463a4` Pass **28.52** 恢复。团队总分 **858.08**、排名 **391/1010**，本账号配额 23/50。
